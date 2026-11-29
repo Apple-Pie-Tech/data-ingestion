@@ -76,9 +76,7 @@ def run(book: Path, user_id: str = USER_ID, **ports: Any) -> Any:
         "imports": FakeImports(),
     }
     deps.update(ports)
-    return import_pdf(
-        user_id=user_id, pdf_path=book, operator=OPERATOR, now=NOW, **deps
-    ), deps
+    return import_pdf(user_id=user_id, pdf_path=book, operator=OPERATOR, now=NOW, **deps), deps
 
 
 @pytest.mark.asyncio

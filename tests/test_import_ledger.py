@@ -130,6 +130,4 @@ async def test_deleting_an_unknown_import_writes_nothing() -> None:
 @pytest.mark.asyncio
 async def test_delete_refuses_a_non_uuid_user() -> None:
     with pytest.raises(ImportRefused, match="UUID"):
-        await delete_import(
-            user_id="nope", file_sha256=SHA_A, imports=None, queue=FakeQueue()
-        )
+        await delete_import(user_id="nope", file_sha256=SHA_A, imports=None, queue=FakeQueue())

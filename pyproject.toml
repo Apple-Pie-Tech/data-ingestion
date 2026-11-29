@@ -28,6 +28,10 @@ dependencies = [
   "numpy>=2.0.0",
 ]
 
+[project.scripts]
+# Admin PDF import (ADR-0011). Needs the optional group: uv run --group import import-pdf
+import-pdf = "app.cli.import_pdf:main"
+
 [dependency-groups]
 dev = [
   "pytest>=8.3.0",
