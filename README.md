@@ -173,7 +173,23 @@ Use batched embedding calls wherever possible:
 
 Open question resolved: **What vector size should Qdrant use?** Use `1536` for `text-embedding-3-small`, which is the live deployment. Keep it in sync with `EMBEDDING_DIM`; a mismatch fails at collection validation.
 
-### 5. Qdrant storage
+### 5. Storage: one S3 Vectors index per user
+
+> **Current.** The Qdrant notes below are historical. Chunks are stored in S3
+> Vectors, one index per user (ADR-0003 in the ApplePie docs):
+>
+> - The index name is `user-` + `sha256(user_id)[:32]`, from `app/user_index.py`, the only
+>   place this service names an index. `user_id` must be the canonical UUID in the verified
+>   Supabase token's `sub`; `/ingest` answers 400 otherwise and 403 if it differs from the token.
+> - The first recording creates the index from `INDEX_SPEC` (1536 dimensions, cosine,
+>   non-filterable `text`, `audio_url`, `clustering_description`): the write goes first, a
+>   `NotFoundException` creates the index (`ConflictException` counts as created), then the
+>   write is retried once. Terraform creates only the bucket (`S3_VECTOR_BUCKET`).
+> - The IAM role can `PutVectors` and `CreateIndex` on `index/user-*` only, and cannot list indexes.
+> - The topic-run trigger carries `X-Ingest-User-Id`, so story-labeling rebuilds only that
+>   user's topics.
+
+#### Historical: Qdrant storage
 
 Use one collection:
 

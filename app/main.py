@@ -28,6 +28,7 @@ _story_labeling = import_module("app.story_labeling")
 _transcription = import_module("app.transcription")
 _vector_store = import_module("app.vector_store")
 _supabase_jwt = import_module("app.supabase_jwt")
+_user_index = import_module("app.user_index")
 
 Settings = _config.Settings
 get_settings = _config.get_settings
@@ -49,6 +50,7 @@ SupabaseIdentity = _supabase_jwt.SupabaseIdentity
 SupabaseJwtError = _supabase_jwt.SupabaseJwtError
 SupabaseJwtUnavailableError = _supabase_jwt.SupabaseJwtUnavailableError
 SupabaseJwtVerifier = _supabase_jwt.SupabaseJwtVerifier
+require_uuid = _user_index.require_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +300,14 @@ async def ingest(
     # forge, so it wins over the body.
     if identity is not None and request.metadata.user_id != identity.user_id:
         raise HTTPException(status_code=403, detail="user_id does not match the token")
+
+    # The user id names the user's own vector index (app/user_index.py), so it
+    # must be the canonical UUID Supabase issues as `sub`: any other spelling
+    # would land the memory in a different index.
+    try:
+        require_uuid(request.metadata.user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="user_id must be a UUID") from exc
 
     try:
         result = await service.ingest(

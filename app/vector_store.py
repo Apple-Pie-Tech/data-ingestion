@@ -10,8 +10,12 @@ from typing import Any, Literal, Protocol, runtime_checkable
 _config = import_module("app.config")
 _schemas = import_module("app.schemas")
 _semantic_chunking = import_module("app.semantic_chunking")
+_user_index = import_module("app.user_index")
 
 Settings = _config.Settings
+IndexSpec = _user_index.IndexSpec
+INDEX_SPEC = _user_index.INDEX_SPEC
+index_name = _user_index.index_name
 IngestMetadata = _schemas.IngestMetadata
 Chunk = _semantic_chunking.Chunk
 
@@ -30,14 +34,11 @@ Chunk = _semantic_chunking.Chunk
 MAX_VECTORS_PER_PUT = 500
 MAX_FILTERABLE_METADATA_BYTES = 2048
 
-# Declared when the index is created, and NOT changeable afterwards -- AWS
-# documents that a non-filterable key cannot be made filterable later. Terraform
-# creates the index with exactly this list, which is why it lives here.
-NON_FILTERABLE_METADATA_KEYS: tuple[str, ...] = (
-    "text",
-    "audio_url",
-    "clustering_description",
-)
+# Declared when an index is created, and NOT changeable afterwards -- AWS
+# documents that a non-filterable key cannot be made filterable later. Each
+# user's index is created from INDEX_SPEC (app/user_index.py), on their first
+# recording.
+NON_FILTERABLE_METADATA_KEYS: tuple[str, ...] = INDEX_SPEC.non_filterable
 
 
 class VectorStoreError(RuntimeError):
@@ -65,12 +66,22 @@ class VectorStoreClient(Protocol):
 @dataclass(frozen=True)
 class _VectorStoreConfig:
     bucket: str
-    index: str
-    dimension: int
+    spec: IndexSpec
+
+    @property
+    def dimension(self) -> int:
+        return self.spec.dimension
 
 
 class S3VectorStore:
-    """Writes story chunks into an S3 Vectors index.
+    """Writes story chunks into the owning user's S3 Vectors index (ADR-0003).
+
+    The index is named by app/user_index.py from ``metadata.user_id``, which
+    app/main.py has already checked against the verified token. It is created
+    here on the user's first recording: the write goes first, and only a
+    NotFoundException leads to CreateIndex (an "already exists" answer counts
+    as success, for two first recordings racing) and one retry. An existing
+    user pays nothing extra, so there is no "exists" cache to keep.
 
     boto3 is synchronous, so calls hop to a worker thread, matching
     app/embeddings.py and app/audio_storage.py.
@@ -81,24 +92,25 @@ class S3VectorStore:
         settings: Settings,
         *,
         client: Any | None = None,
+        spec: IndexSpec = INDEX_SPEC,
     ) -> None:
         if not settings.s3_vector_bucket:
             raise VectorStoreConfigurationError("S3_VECTOR_BUCKET is required")
-        if not settings.s3_vector_index:
-            raise VectorStoreConfigurationError("S3_VECTOR_INDEX is required")
+        if settings.embedding_dim != spec.dimension:
+            # Every user's index is created at the spec's width, so a model
+            # that embeds at another width could never write to one.
+            raise VectorStoreConfigurationError(
+                f"EMBEDDING_DIM is {settings.embedding_dim} but user indexes are "
+                f"created with dimension {spec.dimension}"
+            )
 
-        self._config = _VectorStoreConfig(
-            bucket=settings.s3_vector_bucket,
-            index=settings.s3_vector_index,
-            dimension=settings.embedding_dim,
-        )
+        self._config = _VectorStoreConfig(bucket=settings.s3_vector_bucket, spec=spec)
         self._owns_client = client is None
         if client is not None:
             self._client = client
         else:
             boto3 = import_module("boto3")
             self._client = boto3.client("s3vectors", region_name=settings.aws_region)
-        self._index_verified = False
 
     async def aclose(self) -> None:
         if not self._owns_client:
@@ -125,7 +137,11 @@ class S3VectorStore:
                 f"{len(chunks)} chunks, {len(embeddings)} embeddings"
             )
 
-        await self._ensure_index()
+        try:
+            index = index_name(metadata.user_id)
+        except ValueError as exc:
+            raise VectorStoreError(f"cannot name the user's index: {exc}") from exc
+
         vectors = self._build_vectors(
             metadata=metadata,
             chunks=chunks,
@@ -139,55 +155,49 @@ class S3VectorStore:
             return 0
 
         for batch in _batched(vectors, MAX_VECTORS_PER_PUT):
-            try:
-                await asyncio.to_thread(
-                    self._client.put_vectors,
-                    vectorBucketName=self._config.bucket,
-                    indexName=self._config.index,
-                    vectors=batch,
-                )
-            except Exception as exc:
-                raise VectorStoreError(f"S3 Vectors put_vectors failed: {exc}") from exc
+            await self._put_creating_index(index, batch)
 
         return len(vectors)
 
-    async def _ensure_index(self) -> None:
-        """Validate the index matches the configured dimension.
-
-        The index is created by Terraform, not here: writing to the wrong width
-        is the failure worth catching, and an ingest role that could create
-        indexes would defeat the point of scoping it to one. The dimension is
-        also enforced server-side on every write, but failing once up front
-        names the setting instead of reporting a per-vector length error.
-        """
-        if self._index_verified:
-            return
-
+    async def _put_creating_index(self, index: str, batch: list[dict[str, Any]]) -> None:
         try:
-            response = await asyncio.to_thread(
-                self._client.get_index,
+            await self._put(index, batch)
+            return
+        except _IndexNotFound:
+            pass
+
+        await self._create_index(index)
+        await self._put(index, batch)
+
+    async def _put(self, index: str, batch: list[dict[str, Any]]) -> None:
+        try:
+            await asyncio.to_thread(
+                self._client.put_vectors,
                 vectorBucketName=self._config.bucket,
-                indexName=self._config.index,
+                indexName=index,
+                vectors=batch,
             )
         except Exception as exc:
-            raise VectorStoreConfigurationError(
-                f"S3 Vectors index {self._config.bucket}/{self._config.index} "
-                f"is unavailable: {exc}"
-            ) from exc
+            if _error_code(exc) == "NotFoundException":
+                raise _IndexNotFound(index) from exc
+            raise VectorStoreError(f"S3 Vectors put_vectors failed: {exc}") from exc
 
-        index = response.get("index") or {}
-        dimension = index.get("dimension")
-        if dimension is None:
-            raise VectorStoreConfigurationError(
-                "S3 Vectors index dimension is unavailable"
+    async def _create_index(self, index: str) -> None:
+        spec = self._config.spec
+        try:
+            await asyncio.to_thread(
+                self._client.create_index,
+                vectorBucketName=self._config.bucket,
+                indexName=index,
+                dataType=spec.data_type,
+                dimension=spec.dimension,
+                distanceMetric=spec.metric,
+                metadataConfiguration={"nonFilterableMetadataKeys": list(spec.non_filterable)},
             )
-        if int(dimension) != self._config.dimension:
-            raise VectorStoreConfigurationError(
-                "existing S3 Vectors index dimension mismatch: "
-                f"expected {self._config.dimension}, got {int(dimension)}"
-            )
-
-        self._index_verified = True
+        except Exception as exc:
+            if _error_code(exc) == "ConflictException":
+                return
+            raise VectorStoreError(f"S3 Vectors create_index failed: {exc}") from exc
 
     def _build_vectors(
         self,
@@ -272,6 +282,22 @@ def validate_filterable_metadata_size(metadata: dict[str, Any], *, label: str) -
             f"{MAX_FILTERABLE_METADATA_BYTES}-byte S3 Vectors limit; "
             f"keys: {sorted(filterable)}"
         )
+
+
+class _IndexNotFound(VectorStoreError):
+    """The user's index does not exist yet: their first recording."""
+
+
+def _error_code(exc: BaseException) -> str | None:
+    """botocore's error code, read by shape so a test double can raise one too."""
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return None
+    error = response.get("Error")
+    if not isinstance(error, dict):
+        return None
+    code = error.get("Code")
+    return code if isinstance(code, str) else None
 
 
 def _batched(items: list[Any], size: int) -> list[list[Any]]:
