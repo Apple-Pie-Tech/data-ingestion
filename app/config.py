@@ -12,13 +12,9 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8081,http://localhost:8081,"
         "http://127.0.0.1:8080,http://localhost:8080"
     )
-    story_labeling_enabled: bool = False
-    story_labeling_api_base_url: str | None = None
-    story_labeling_timeout_seconds: int = 60
-    # The labelling function URL is IAM-authorized in deployment, so the trigger
-    # has to sign its request with SigV4. Off by default so a local run against
-    # a plain uvicorn still works.
-    story_labeling_sign_requests: bool = False
+    # The SQS FIFO queue story-labeling-api consumes (app/labeling_queue.py,
+    # ADR-0006). Unset means no topic run is asked for, as in a local run.
+    topic_run_queue_url: str | None = None
 
     ingest_api_key: str | None = None
     # Set by Terraform instead of the value above: a secret value in a Lambda

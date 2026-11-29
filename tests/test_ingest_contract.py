@@ -7,7 +7,6 @@ _ingestion = import_module("app.ingestion")
 _main = import_module("app.main")
 _schemas = import_module("app.schemas")
 _semantic_chunking = import_module("app.semantic_chunking")
-_story_labeling = import_module("app.story_labeling")
 _vector_store = import_module("app.vector_store")
 _audio_storage = import_module("app.audio_storage")
 
@@ -17,12 +16,11 @@ app = _main.app
 create_app = _main.create_app
 get_ingestion_service = _main.get_ingestion_service
 get_settings = _main.get_settings
-get_story_labeling_trigger = _main.get_story_labeling_trigger
+get_topic_run_queue = _main.get_topic_run_queue
 Settings = _main.Settings
 IngestMetadata = _schemas.IngestMetadata
 IngestResult = _schemas.IngestResult
 Chunk = _semantic_chunking.Chunk
-StoryLabelingTriggerResult = _story_labeling.StoryLabelingTriggerResult
 VectorStoreError = _vector_store.VectorStoreError
 AudioStorageError = _audio_storage.AudioStorageError
 
@@ -55,39 +53,21 @@ class FakeIngestionService:
         )
 
 
-class FakeStoryLabelingTrigger:
+class FakeTopicRunQueue:
     def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
+        self.calls: list[dict[str, str]] = []
 
-    async def trigger_cluster_labels(
-        self,
-        *,
-        metadata: IngestMetadata,
-        source: str,
-    ) -> StoryLabelingTriggerResult:
-        self.calls.append({"metadata": metadata, "source": source})
-        return StoryLabelingTriggerResult(
-            status="completed",
-            points_read=5,
-            points_clustered=4,
-            clusters_found=2,
-            noise_points=1,
-            points_updated=6,
-        )
+    async def enqueue_topic_run(self, *, user_id: str, input_id: str) -> None:
+        self.calls.append({"user_id": user_id, "input_id": input_id})
 
 
-class FailingStoryLabelingTrigger:
+class FailingTopicRunQueue:
     def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
+        self.calls: list[dict[str, str]] = []
 
-    async def trigger_cluster_labels(
-        self,
-        *,
-        metadata: IngestMetadata,
-        source: str,
-    ) -> StoryLabelingTriggerResult:
-        self.calls.append({"metadata": metadata, "source": source})
-        raise _story_labeling.StoryLabelingTriggerError("story labeling trigger failed")
+    async def enqueue_topic_run(self, *, user_id: str, input_id: str) -> None:
+        self.calls.append({"user_id": user_id, "input_id": input_id})
+        raise RuntimeError("sqs unavailable")
 
 
 class FakeChunker:
@@ -207,9 +187,9 @@ def test_ingest_preflight_returns_cors_headers_for_allowed_origin() -> None:
 
 def test_text_only_ingest_uses_fake_service() -> None:
     fake_service = FakeIngestionService()
-    fake_trigger = FakeStoryLabelingTrigger()
+    fake_queue = FakeTopicRunQueue()
     app.dependency_overrides[get_ingestion_service] = lambda: fake_service
-    app.dependency_overrides[get_story_labeling_trigger] = lambda: fake_trigger
+    app.dependency_overrides[get_topic_run_queue] = lambda: fake_queue
 
     try:
         response = client.post(
@@ -235,25 +215,16 @@ def test_text_only_ingest_uses_fake_service() -> None:
     assert len(fake_service.calls) == 1
     assert fake_service.calls[0]["text"] == "hello apple pie"
     assert fake_service.calls[0]["audio_file"] is None
-    assert fake_trigger.calls == [
-        {
-            "metadata": IngestMetadata.model_validate(
-                {
-                    "input_id": "sample-input-001",
-                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
-                    "timestamp": "2026-05-16T12:00:00Z",
-                }
-            ),
-            "source": "text",
-        }
+    assert fake_queue.calls == [
+        {"user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41", "input_id": "sample-input-001"}
     ]
 
 
-def test_text_only_ingest_succeeds_when_story_labeling_trigger_fails() -> None:
+def test_text_only_ingest_succeeds_when_the_topic_run_cannot_be_enqueued() -> None:
     fake_service = FakeIngestionService()
-    failing_trigger = FailingStoryLabelingTrigger()
+    failing_queue = FailingTopicRunQueue()
     app.dependency_overrides[get_ingestion_service] = lambda: fake_service
-    app.dependency_overrides[get_story_labeling_trigger] = lambda: failing_trigger
+    app.dependency_overrides[get_topic_run_queue] = lambda: failing_queue
 
     try:
         response = client.post(
@@ -277,17 +248,10 @@ def test_text_only_ingest_succeeds_when_story_labeling_trigger_fails() -> None:
         "chunks": 1,
     }
     assert len(fake_service.calls) == 1
-    assert failing_trigger.calls == [
-        {
-            "metadata": IngestMetadata.model_validate(
-                {
-                    "input_id": "sample-input-001",
-                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
-                    "timestamp": "2026-05-16T12:00:00Z",
-                }
-            ),
-            "source": "text",
-        }
+    # Not fatal: the chunks are stored, and the next recording's run rebuilds
+    # the user's whole map, this recording included.
+    assert failing_queue.calls == [
+        {"user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41", "input_id": "sample-input-001"}
     ]
 
 
@@ -580,9 +544,9 @@ def test_audio_size_is_checked() -> None:
 def test_a_user_id_that_is_not_a_uuid_is_refused_before_any_work() -> None:
     """The user id names the user's index, so only a canonical UUID may reach it."""
     fake_service = FakeIngestionService()
-    fake_trigger = FakeStoryLabelingTrigger()
+    fake_queue = FakeTopicRunQueue()
     app.dependency_overrides[get_ingestion_service] = lambda: fake_service
-    app.dependency_overrides[get_story_labeling_trigger] = lambda: fake_trigger
+    app.dependency_overrides[get_topic_run_queue] = lambda: fake_queue
 
     try:
         response = client.post(
@@ -602,4 +566,4 @@ def test_a_user_id_that_is_not_a_uuid_is_refused_before_any_work() -> None:
     assert response.status_code == 400
     assert response.json() == {"detail": "user_id must be a UUID"}
     assert fake_service.calls == []
-    assert fake_trigger.calls == []
+    assert fake_queue.calls == []
