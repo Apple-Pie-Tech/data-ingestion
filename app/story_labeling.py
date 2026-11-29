@@ -95,7 +95,11 @@ class StoryLabelingTriggerClient:
         try:
             response = await self._client.post(
                 "/cluster-labels",
+                # The labeling run is scoped to this one user's index. The id
+                # has been checked against the verified token by app/main.py;
+                # story-labeling-api validates it again as a UUID.
                 headers={
+                    "x-ingest-user-id": metadata.user_id,
                     "x-ingest-input-id": metadata.input_id,
                     "x-ingest-source": source,
                 },
