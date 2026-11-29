@@ -11,12 +11,16 @@ cannot work on the architecture it was built for, before Lambda ever sees it:
    separate image stage (LWA_ARCH in the Dockerfile), and a mismatched adapter
    only fails at the first Lambda cold start.
 3. The app imports, which loads every native extension it uses (ADR-0012).
+4. ``pypdf`` is not installed. It belongs to the admin PDF import's optional
+   dependency group (ADR-0011): the service never parses an uploaded PDF, and
+   the image should not be able to.
 
 Prints one JSON line. Needs no network and no AWS credentials.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import platform
 import sys
@@ -47,7 +51,10 @@ def main() -> None:
     if app.main.app is None:
         raise SystemExit("app.main.app is not defined")
 
-    print(json.dumps({"machine": machine, "adapter": expected, "import": "ok"}))
+    if importlib.util.find_spec("pypdf") is not None:
+        raise SystemExit("pypdf is installed in the image; it belongs to the 'import' group only")
+
+    print(json.dumps({"machine": machine, "adapter": expected, "import": "ok", "pypdf": "absent"}))
 
 
 if __name__ == "__main__":

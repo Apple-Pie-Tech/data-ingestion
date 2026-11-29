@@ -229,6 +229,41 @@ Rules:
 
 Open question resolved: **What is the vector DB object?** One object is one semantic chunk, its Azure embedding vector, and metadata payload.
 
+## Admin PDF import
+
+`import-pdf` puts a PDF's text into an existing user's private data and queues one
+topic run (ADR-0011). It is an operator tool, not part of the service: `pypdf` is
+pinned in the optional `import` dependency group, which the Lambda image never
+installs (`scripts/image_smoke.py` fails the deploy if it is there).
+
+```bash
+export SUPABASE_SECRET_KEY=...   # the project's secret (sb_secret_...) or service_role key
+uv run --frozen --group import import-pdf --stack dev --user <uuid> book.pdf
+uv run --frozen --group import import-pdf --stack dev --user <uuid> --list
+uv run --frozen --group import import-pdf --stack dev --user <uuid> --delete <sha256>
+```
+
+- **Refusals, all before any write:** a user id that is not a canonical lowercase
+  UUID; no `SUPABASE_SECRET_KEY` (the existence check cannot be skipped); a user the
+  Supabase Auth admin API does not know; a file already imported for that user
+  (delete it first); a PDF with no extractable text (scans need OCR first).
+- **Pipeline:** the same `IngestionService.ingest` as `POST /ingest` (semantic
+  chunking, Cohere embeddings 96 texts per call, `PutVectors` 500 per call), with
+  adaptive retries on Bedrock and S3 Vectors for backoff, then one message on the
+  topic-run queue after every chunk is stored.
+- **Tags:** every chunk has `source=pdf-import`, `import_operator` (the caller's
+  IAM ARN, taken from STS, not typed) and `import_sha256` (the file hash). The input
+  id is `pdf-import-<sha256[:32]>`. `--list` and `--delete` find chunks by these
+  tags; a delete also queues a topic run.
+- **Role:** all AWS calls run in `applepie-<stack>-pdf-import`
+  (`infrastructure/aws/pdf_import.tf`), which may embed, put/list/get/delete
+  vectors in user indexes, create an index and send to the topic-run queue. The CLI
+  assumes it from the operator's credentials. **The account root user cannot
+  assume roles**, so the operator needs an IAM identity whose policy allows
+  `sts:AssumeRole` on that role ARN; the CLI refuses root credentials. If the
+  current credentials are already a session of the role (for example a profile
+  with `role_arn` and `source_profile`), the CLI uses them as they are.
+
 ## Docker and package management
 
 This app should be developed and deployed as a Docker container. Do not rely on running the service directly on the host machine.

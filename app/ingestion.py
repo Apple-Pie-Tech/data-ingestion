@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import inspect
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Literal, Protocol
 
@@ -51,6 +52,20 @@ class AudioFile:
     content_type: str | None = None
 
 
+@dataclass(frozen=True)
+class Provenance:
+    """Where an ingest came from, when it is not a user's own recording.
+
+    The admin PDF import (app/cli/import_pdf.py, ADR-0011) stores its chunks as
+    ``source=pdf-import`` with the operator and the file hash as extra payload
+    keys, so an import can be listed and deleted by those tags. ``POST /ingest``
+    never passes one: its source stays ``text`` or ``audio``.
+    """
+
+    source: str
+    tags: Mapping[str, str] = field(default_factory=dict)
+
+
 class IngestionValidationError(ValueError):
     pass
 
@@ -89,6 +104,7 @@ class IngestionService:
         metadata: IngestMetadata,
         text: str | None,
         audio_file: AudioFile | None,
+        provenance: Provenance | None = None,
     ) -> IngestResult:
         stored_audio = await self._store_audio_if_needed(metadata=metadata, text=text, audio_file=audio_file)
         try:
@@ -103,8 +119,9 @@ class IngestionService:
                 metadata=metadata,
                 chunks=chunks,
                 embeddings=embeddings,
-                source=source,
+                source=provenance.source if provenance is not None else source,
                 audio_url=stored_audio.url if stored_audio is not None else None,
+                extra_metadata=dict(provenance.tags) if provenance is not None else None,
             )
 
             if indexed_chunks != len(chunks):
@@ -205,8 +222,9 @@ class IngestionService:
         metadata: IngestMetadata,
         chunks: list[Chunk],
         embeddings: list[list[float]],
-        source: Literal["text", "audio"],
+        source: str,
         audio_url: str | None,
+        extra_metadata: dict[str, str] | None,
     ) -> int:
         try:
             return await self._get_vector_store().upsert_chunks(
@@ -216,6 +234,7 @@ class IngestionService:
                 source=source,
                 embedding_model=self._get_embeddings().model_name,
                 audio_url=audio_url,
+                extra_metadata=extra_metadata,
             )
         except VectorStoreError:
             raise
