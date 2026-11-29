@@ -4,16 +4,29 @@ name: Deploy
 # it. Infrastructure is NOT applied here -- Terraform owns memory, timeout,
 # environment and IAM, and the deploy role is deliberately limited to
 # lambda:UpdateFunctionCode so that CI cannot cause drift it did not intend.
+#
+# Which stack: a push to main deploys to dev. Prod is deployed only on
+# purpose, by running this workflow by hand with environment=prod. The deploy
+# job runs in the GitHub Environment of the same name, which holds that stack's
+# variables (deploy role, function URL) and lets only main deploy; the
+# stack's deploy role trusts that environment and nothing else.
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      environment:
+        description: Stack to deploy to
+        type: choice
+        options: [dev, prod]
+        default: dev
 
 concurrency:
   # Two deploys racing would leave the function pointing at whichever
-  # update-function-code finished last, not the newer image.
-  group: deploy-${{ github.ref }}
+  # update-function-code finished last, not the newer image. One group per
+  # stack, so a dev deploy never waits on a prod one.
+  group: deploy-${{ inputs.environment || 'dev' }}
   cancel-in-progress: false
 
 permissions:
@@ -21,8 +34,9 @@ permissions:
 
 env:
   AWS_REGION: us-east-1
-  FUNCTION_NAME: applepie-prod-data-ingestion
-  ECR_REPOSITORY: applepie-prod/data-ingestion
+  # `inputs` is empty on a push, so a push resolves to dev.
+  FUNCTION_NAME: applepie-${{ inputs.environment || 'dev' }}-data-ingestion
+  ECR_REPOSITORY: applepie-${{ inputs.environment || 'dev' }}/data-ingestion
 
 jobs:
   test:
@@ -35,8 +49,9 @@ jobs:
     name: Build and deploy
     runs-on: ubuntu-latest
     # The gate. Nothing is built, pushed or pointed at the function until the
-    # suite is green, so a commit that breaks the tests cannot reach production.
+    # suite is green, so a commit that breaks the tests cannot reach either stack.
     needs: test
+    environment: ${{ inputs.environment || 'dev' }}
     permissions:
       contents: read
       # Required for OIDC. Without it the role assumption fails with a message
