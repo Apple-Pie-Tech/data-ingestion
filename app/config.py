@@ -24,12 +24,14 @@ class Settings(BaseSettings):
     ingest_api_key_secret_arn: str | None = None
 
     # Verifying the Supabase access token the UI already holds is what makes
-    # the write endpoint authenticated rather than merely deterred. Unset means
-    # the check is SKIPPED, matching INGEST_API_KEY above and for the same reason:
-    # a fresh clone with no .env has to keep working. Terraform always sets it,
-    # and create_app warns when it is missing so an open deployment is not
-    # silent.
+    # the write endpoint authenticated rather than merely deterred, and what
+    # binds metadata.user_id to a real identity. Unset FAILS CLOSED: /ingest
+    # answers 503 auth_not_configured. Terraform always sets it.
     supabase_url: str | None = None
+    # Local development only: with this true and SUPABASE_URL unset, /ingest
+    # skips token verification and takes metadata.user_id on trust. Terraform
+    # never sets it; never set it in a deployment.
+    allow_unauthenticated_local: bool = False
     supabase_jwt_audience: str = "authenticated"
     # Only for a project still signing with the legacy HS256 shared secret. In
     # the asymmetric regime (ES256/RS256) the keys are published at the

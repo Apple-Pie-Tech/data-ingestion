@@ -222,7 +222,11 @@ def test_text_only_ingest_uses_fake_service() -> None:
     ]
 
 
-def test_text_only_ingest_succeeds_when_the_topic_run_cannot_be_enqueued() -> None:
+def test_ingest_fails_with_503_when_the_topic_run_cannot_be_enqueued() -> None:
+    """A lost topic run would leave the recording out of the map until the
+    user's next one, so the request fails and the client retries it. The retry
+    is idempotent: same input_id, same chunk keys, same audio key, same
+    deduplication id."""
     fake_service = FakeIngestionService()
     failing_queue = FailingTopicRunQueue()
     app.dependency_overrides[get_ingestion_service] = lambda: fake_service
@@ -243,15 +247,8 @@ def test_text_only_ingest_succeeds_when_the_topic_run_cannot_be_enqueued() -> No
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code == 200
-    assert response.json() == {
-        "input_id": "sample-input-001",
-        "status": "indexed",
-        "chunks": 1,
-    }
-    assert len(fake_service.calls) == 1
-    # Not fatal: the chunks are stored, and the next recording's run rebuilds
-    # the user's whole map, this recording included.
+    assert response.status_code == 503
+    assert response.json() == {"detail": "topic_run_enqueue_failed"}
     assert failing_queue.calls == [
         {"user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41", "input_id": "sample-input-001"}
     ]
