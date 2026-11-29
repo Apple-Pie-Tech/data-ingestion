@@ -37,6 +37,11 @@ env:
   # `inputs` is empty on a push, so a push resolves to dev.
   FUNCTION_NAME: applepie-${{ inputs.environment || 'dev' }}-data-ingestion
   ECR_REPOSITORY: applepie-${{ inputs.environment || 'dev' }}/data-ingestion
+  # ADR-0012. The image is built for this architecture on a runner of the same
+  # architecture, and the function is switched to it in the same API call that
+  # points it at the image, so the two never disagree. Terraform creates the
+  # function but ignores its architecture afterwards, as it ignores the image.
+  LAMBDA_ARCHITECTURE: arm64
 
 jobs:
   test:
@@ -47,7 +52,9 @@ jobs:
 
   deploy:
     name: Build and deploy
-    runs-on: ubuntu-latest
+    # Native arm64 build: free for public repositories, and no QEMU, so the
+    # smoke test below runs the image at real speed.
+    runs-on: ubuntu-24.04-arm
     # The gate. Nothing is built, pushed or pointed at the function until the
     # suite is green, so a commit that breaks the tests cannot reach either stack.
     needs: test
@@ -75,7 +82,7 @@ jobs:
         id: ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build and push image
+      - name: Build image
         id: build
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
@@ -89,21 +96,43 @@ jobs:
           # pushed artifact is an OCI image *index* rather than a single
           # manifest. Lambda rejects an index, and ECR's untagged-expiry rule
           # would collect the child manifest the index points at.
-          docker build --platform linux/amd64 --provenance=false --sbom=false \
-            -t "$image" .
-          docker push "$image"
+          docker build --platform "linux/$LAMBDA_ARCHITECTURE" \
+            --provenance=false --sbom=false -t "$image" .
+          built=$(docker image inspect --format '{{.Architecture}}' "$image")
+          test "$built" = "$LAMBDA_ARCHITECTURE" || {
+            echo "built $built, expected $LAMBDA_ARCHITECTURE" >&2; exit 1; }
           echo "image=$image" >>"$GITHUB_OUTPUT"
+
+      - name: Smoke the image
+        # Before the push, so an image that cannot run on this architecture
+        # never reaches ECR. Checks the interpreter and the Lambda Web Adapter
+        # binary are both arm64 and imports the app (scripts/image_smoke.py).
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -e PYTHONPATH=/app \
+            -v "$PWD/scripts:/smoke:ro" --entrypoint /app/.venv/bin/python \
+            '${{ steps.build.outputs.image }}' /smoke/image_smoke.py aarch64
+
+      - name: Push image
+        run: docker push '${{ steps.build.outputs.image }}'
 
       - name: Point the function at the new image
         run: |
           set -euo pipefail
+          # Image and architecture in one call: there is no moment at which
+          # the function runs an image built for the other architecture.
           aws lambda update-function-code \
             --function-name "$FUNCTION_NAME" \
             --image-uri '${{ steps.build.outputs.image }}' \
+            --architectures "$LAMBDA_ARCHITECTURE" \
             --no-cli-pager >/dev/null
           # update-function-code returns before the new image is live, so a
           # smoke test without this would hit the old one.
           aws lambda wait function-updated-v2 --function-name "$FUNCTION_NAME"
+          deployed=$(aws lambda get-function --function-name "$FUNCTION_NAME" \
+            --query 'Configuration.Architectures[0]' --output text)
+          test "$deployed" = "$LAMBDA_ARCHITECTURE" || {
+            echo "function runs $deployed, expected $LAMBDA_ARCHITECTURE" >&2; exit 1; }
 
       - name: Smoke the deployed function
         env:
