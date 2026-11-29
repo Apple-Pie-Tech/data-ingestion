@@ -84,13 +84,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     if not _configured_supabase_url(resolved_settings):
-        # Worth its own line: with SUPABASE_URL unset the x-api-key above is the
-        # only gate, and that key is public by construction -- the UI ships it
-        # in its JavaScript bundle. So this is the difference between a
-        # deterrent and authentication, not a nice-to-have.
-        logger.warning(
-            "SUPABASE_URL is not set; /ingest accepts requests with no verified user"
-        )
+        # With SUPABASE_URL unset the x-api-key above would be the only gate,
+        # and that key is public by construction -- the UI ships it in its
+        # JavaScript bundle. So /ingest refuses with 503 unless the local-only
+        # flag says otherwise (get_supabase_identity).
+        if resolved_settings.allow_unauthenticated_local:
+            logger.warning(
+                "SUPABASE_URL is not set and ALLOW_UNAUTHENTICATED_LOCAL is true; "
+                "/ingest accepts requests with no verified user (local only)"
+            )
+        else:
+            logger.error(
+                "SUPABASE_URL is not set; /ingest refuses every request with 503"
+            )
 
     return application
 
@@ -151,7 +157,7 @@ def _build_supabase_verifier(
 def get_supabase_verifier(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> SupabaseJwtVerifier | None:
-    """None when SUPABASE_URL is unset, which skips verification entirely."""
+    """None when SUPABASE_URL is unset; get_supabase_identity then refuses."""
     supabase_url = _configured_supabase_url(settings)
     if not supabase_url:
         return None
@@ -165,15 +171,16 @@ def get_supabase_verifier(
 
 
 async def get_supabase_identity(
+    settings: Annotated[Settings, Depends(get_settings)],
     verifier: Annotated[SupabaseJwtVerifier | None, Depends(get_supabase_verifier)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> SupabaseIdentity | None:
     """Verify the `Authorization: Bearer <supabase access token>` header.
 
-    Returns None when ``SUPABASE_URL`` is unset -- the same "unset means skip"
-    convention as ``require_ingest_api_key``, so a fresh clone with no ``.env``
-    still ingests and a deploy can ship this code before the variable is set.
-    ``create_app`` warns in that case.
+    With ``SUPABASE_URL`` unset this fails closed with 503
+    ``auth_not_configured``: the body's user_id would otherwise be taken on
+    trust. Only ``ALLOW_UNAUTHENTICATED_LOCAL=true`` -- local development,
+    never set by Terraform -- turns that into a skip and returns None.
 
     Once it *is* set there is no path back to unauthenticated: a missing header,
     a non-Bearer scheme, a bad signature, an expired token, the wrong issuer or
@@ -185,7 +192,9 @@ async def get_supabase_identity(
     the response does not reveal which of the two gates refused.
     """
     if verifier is None:
-        return None
+        if settings.allow_unauthenticated_local:
+            return None
+        raise HTTPException(status_code=503, detail="auth_not_configured")
 
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token.strip():

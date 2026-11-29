@@ -137,8 +137,10 @@ def _configured(*, error: Exception | None = None) -> None:
     )
 
 
-def _unconfigured() -> None:
-    app.dependency_overrides[get_settings] = lambda: Settings(supabase_url=None)
+def _unconfigured(*, allow_unauthenticated_local: bool = True) -> None:
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        supabase_url=None, allow_unauthenticated_local=allow_unauthenticated_local
+    )
     app.dependency_overrides[get_ingestion_service] = _FakeIngestionService
     app.dependency_overrides[get_topic_run_queue] = _FakeTopicRunQueue
 
@@ -149,14 +151,24 @@ def _clear_overrides():
     app.dependency_overrides.clear()
 
 
-def test_ingest_stays_open_when_supabase_url_is_unset() -> None:
-    """The documented local-dev path: unset means skip, as with the API key.
+def test_ingest_refuses_requests_when_supabase_url_is_unset() -> None:
+    """Fail closed: a deployment missing SUPABASE_URL must not trust the body.
 
-    This is what lets the service deploy with verification off and be switched
-    on by a later Terraform apply, rather than needing a flag day across three
-    independently deployed repositories.
+    Without verification metadata.user_id is taken on the caller's word, so
+    anyone could file memories in anyone's index. 503 rather than 401 because
+    the fault is the deployment's, not the caller's.
     """
-    _unconfigured()
+    _unconfigured(allow_unauthenticated_local=False)
+
+    response = client.post("/ingest", files=_text_fields())
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "auth_not_configured"}
+
+
+def test_ingest_stays_open_without_supabase_url_only_behind_the_local_flag() -> None:
+    """The documented local-dev path: ALLOW_UNAUTHENTICATED_LOCAL=true."""
+    _unconfigured(allow_unauthenticated_local=True)
 
     response = client.post("/ingest", files=_text_fields())
 

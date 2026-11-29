@@ -15,6 +15,11 @@ def _no_dotenv_leak(monkeypatch):
     anyway), so this only removes the file, not real Settings validation.
     """
     monkeypatch.setitem(Settings.model_config, "env_file", None)
+    # Route tests that do not set SUPABASE_URL exercise everything *but* the
+    # token check, so they run as local development does: behind the explicit
+    # local flag. test_ingest_supabase_auth.py turns it off to pin the
+    # fail-closed default.
+    monkeypatch.setenv("ALLOW_UNAUTHENTICATED_LOCAL", "true")
     # get_settings() is lru_cache'd and app.main calls it at import time, i.e.
     # before this fixture runs -- so the cached instance was still built from
     # the real .env and is what the route dependencies resolve. Drop it so

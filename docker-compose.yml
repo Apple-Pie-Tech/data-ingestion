@@ -18,6 +18,9 @@ services:
       INGEST_API_KEY: ${INGEST_API_KEY:-local-dev-ingest-key}
       INGEST_API_KEY_SECRET_ARN: ${INGEST_API_KEY_SECRET_ARN:-}
       SUPABASE_URL: ${SUPABASE_URL:-}
+      # Local only: lets /ingest run without SUPABASE_URL. Set it to false when
+      # SUPABASE_URL is set to exercise real verification.
+      ALLOW_UNAUTHENTICATED_LOCAL: ${ALLOW_UNAUTHENTICATED_LOCAL:-true}
       SUPABASE_JWT_AUDIENCE: ${SUPABASE_JWT_AUDIENCE:-authenticated}
       SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
       SUPABASE_JWT_SECRET_ARN: ${SUPABASE_JWT_SECRET_ARN:-}
