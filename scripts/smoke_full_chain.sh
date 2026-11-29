@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Local, single-user smoke from before per-user data (issue 02). Against a
+# deployed stack the reads now need a Supabase token and /cluster-labels needs
+# SigV4 and X-Ingest-User-Id, so use scripts/e2e_two_users.py there instead.
+
 set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
