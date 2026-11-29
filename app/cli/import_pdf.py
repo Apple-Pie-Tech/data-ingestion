@@ -45,6 +45,8 @@ class TopicRuns(Protocol):
 class ImportLedger(Protocol):
     async def keys_of(self, user_id: str, file_sha256: str) -> list[str]: ...
 
+    async def delete_keys(self, user_id: str, keys: list[str]) -> None: ...
+
 
 @dataclass(frozen=True)
 class ImportReport:
@@ -76,10 +78,7 @@ async def import_pdf(
     that user's index (re-chunking could leave stale chunks behind, so a
     re-import is a delete and an import).
     """
-    try:
-        require_uuid(user_id)
-    except ValueError as exc:
-        raise ImportRefused(f"--user must be a canonical lowercase UUID: {exc}") from exc
+    _require_user_uuid(user_id)
     if not directory.exists(user_id):
         raise ImportRefused(f"no Supabase user has id {user_id}")
 
@@ -106,6 +105,36 @@ async def import_pdf(
     return ImportReport(
         user_id=user_id, input_id=input_id, file_sha256=file_sha256, chunks=result.chunks
     )
+
+
+async def delete_import(
+    *,
+    user_id: str,
+    file_sha256: str,
+    imports: ImportLedger,
+    queue: TopicRuns,
+) -> int:
+    """Delete one import's chunks from the user's index; returns how many.
+
+    A topic run follows, so the user's map drops the book's topics. Nothing is
+    written when the user has no import with that hash.
+    """
+    _require_user_uuid(user_id)
+    keys = await imports.keys_of(user_id, file_sha256)
+    if not keys:
+        return 0
+    await imports.delete_keys(user_id, keys)
+    await queue.enqueue_topic_run(
+        user_id=user_id, input_id=f"pdf-delete-{file_sha256[:32]}"
+    )
+    return len(keys)
+
+
+def _require_user_uuid(user_id: str) -> None:
+    try:
+        require_uuid(user_id)
+    except ValueError as exc:
+        raise ImportRefused(f"--user must be a canonical lowercase UUID: {exc}") from exc
 
 
 def extract_pdf_text(path: Path) -> str:
