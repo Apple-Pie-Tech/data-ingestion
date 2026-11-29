@@ -3,13 +3,13 @@
 # handler function, no application code aware of Lambda at all. The same image
 # runs under `docker run` and under Lambda.
 #
-# x86_64 rather than aarch64, recorded because it is a decision not an
-# accident: Graviton is ~20% cheaper, which is nothing inside the always-free
-# Lambda tier, and an arm64 build cannot be verified on an x86_64 host without
-# installing qemu binfmt. A uniform x86_64 keeps all three services on one
-# verified architecture until ADR-0012 moves them to arm64. Flipping is this
-# one argument plus the function's architecture.
-ARG LWA_ARCH=x86_64
+# arm64 (ADR-0012), built natively on GitHub's ubuntu-24.04-arm runner. This
+# argument must match the build platform and the function's architecture:
+# deploy.yml builds for linux/arm64, sets the function to arm64 in the same
+# update-function-code call, and its in-image smoke test
+# (scripts/image_smoke.py) fails if the adapter binary is built for anything
+# else. An x86_64 build needs LWA_ARCH=x86_64.
+ARG LWA_ARCH=aarch64
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0-${LWA_ARCH} AS lambda-adapter
 
 
