@@ -12,6 +12,8 @@ from app.audio_storage import (
 )
 from app.config import Settings
 
+USER_ID = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
+
 
 class FakeS3:
     """Stands in for boto3's S3 client, recording the exact kwargs it is sent."""
@@ -66,23 +68,25 @@ def test_missing_bucket_is_a_configuration_error() -> None:
 async def test_store_audio_keeps_the_existing_key_layout() -> None:
     """The key layout is a compatibility surface, not an implementation detail.
 
-    ``audio/{input_id}/source{suffix}`` is what the Azure path wrote, what the
-    ingest rollback deletes by, and what the E2E matrix asserts on.
+    ``audio/{user_id}/{input_id}/source{suffix}``: the owner's id comes first,
+    so an input_id chosen by one user can never name another user's recording
+    (to overwrite it, or to delete it on rollback). The ingest rollback deletes
+    by this key.
     """
     storage, fake = _storage()
 
     stored = await storage.store_audio(
         b"riff-bytes",
-        input_id="sample-input-001",
+        user_id=USER_ID, input_id="sample-input-001",
         filename="recording.WAV",
         content_type="audio/wav",
     )
 
-    assert stored.object_key == "audio/sample-input-001/source.wav"
+    assert stored.object_key == f"audio/{USER_ID}/sample-input-001/source.wav"
     assert fake.put_calls == [
         {
             "Bucket": "applepie-audio",
-            "Key": "audio/sample-input-001/source.wav",
+            "Key": f"audio/{USER_ID}/sample-input-001/source.wav",
             "Body": b"riff-bytes",
             "ContentType": "audio/wav",
         }
@@ -99,7 +103,7 @@ async def test_store_audio_sets_a_real_content_type() -> None:
     """
     storage, fake = _storage()
 
-    await storage.store_audio(b"bytes", input_id="x", filename="clip.mp3")
+    await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", filename="clip.mp3")
 
     assert fake.put_calls[0]["ContentType"] == "audio/mpeg"
 
@@ -108,9 +112,9 @@ async def test_store_audio_sets_a_real_content_type() -> None:
 async def test_store_audio_falls_back_to_octet_stream_for_unknown_types() -> None:
     storage, fake = _storage()
 
-    stored = await storage.store_audio(b"bytes", input_id="x", filename="clip.unknownext")
+    stored = await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", filename="clip.unknownext")
 
-    assert stored.object_key == "audio/x/source.unknownext"
+    assert stored.object_key == f"audio/{USER_ID}/x/source.unknownext"
     assert fake.put_calls[0]["ContentType"] == "application/octet-stream"
 
 
@@ -121,11 +125,11 @@ async def test_store_audio_sanitises_a_client_supplied_input_id() -> None:
 
     stored = await storage.store_audio(
         b"bytes",
-        input_id="../../etc/passwd",
+        user_id=USER_ID, input_id="../../etc/passwd",
         filename="recording.wav",
     )
 
-    assert stored.object_key == "audio/etc-passwd/source.wav"
+    assert stored.object_key == f"audio/{USER_ID}/etc-passwd/source.wav"
     assert ".." not in fake.put_calls[0]["Key"]
 
 
@@ -133,11 +137,11 @@ async def test_store_audio_sanitises_a_client_supplied_input_id() -> None:
 @pytest.mark.parametrize(
     ("content_type", "expected_key"),
     [
-        ("audio/wav", "audio/x/source.wav"),
-        ("audio/x-wav", "audio/x/source.wav"),
-        ("audio/mpeg", "audio/x/source.mp3"),
-        ("audio/webm;codecs=opus", "audio/x/source.webm"),
-        ("audio/vnd.nonexistent", "audio/x/source.bin"),
+        ("audio/wav", f"audio/{USER_ID}/x/source.wav"),
+        ("audio/x-wav", f"audio/{USER_ID}/x/source.wav"),
+        ("audio/mpeg", f"audio/{USER_ID}/x/source.mp3"),
+        ("audio/webm;codecs=opus", f"audio/{USER_ID}/x/source.webm"),
+        ("audio/vnd.nonexistent", f"audio/{USER_ID}/x/source.bin"),
     ],
 )
 async def test_a_content_type_only_upload_resolves_a_stable_suffix(
@@ -152,7 +156,7 @@ async def test_a_content_type_only_upload_resolves_a_stable_suffix(
     """
     storage, _ = _storage()
 
-    stored = await storage.store_audio(b"bytes", input_id="x", content_type=content_type)
+    stored = await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", content_type=content_type)
 
     assert stored.object_key == expected_key
 
@@ -168,7 +172,7 @@ async def test_content_type_does_not_depend_on_the_host_mime_database() -> None:
     """
     storage, fake = _storage()
 
-    await storage.store_audio(b"bytes", input_id="x", filename="source.wav")
+    await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", filename="source.wav")
 
     assert fake.put_calls[0]["ContentType"] == "audio/wav"
 
@@ -182,7 +186,7 @@ async def test_store_audio_never_sets_an_acl() -> None:
     """
     storage, fake = _storage()
 
-    await storage.store_audio(b"bytes", input_id="x", filename="clip.wav")
+    await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", filename="clip.wav")
 
     assert "ACL" not in fake.put_calls[0]
 
@@ -196,10 +200,12 @@ async def test_stored_url_is_unsigned_and_addresses_the_object() -> None:
     """
     storage, _ = _storage()
 
-    stored = await storage.store_audio(b"bytes", input_id="x", filename="clip.wav")
+    stored = await storage.store_audio(
+        b"bytes", user_id=USER_ID, input_id="x", filename="clip.wav"
+    )
 
     assert stored.url == (
-        "https://applepie-audio.s3.us-east-1.amazonaws.com/audio/x/source.wav"
+        f"https://applepie-audio.s3.us-east-1.amazonaws.com/audio/{USER_ID}/x/source.wav"
     )
     assert "X-Amz-Signature" not in stored.url
 
@@ -210,7 +216,7 @@ async def test_store_audio_wraps_transport_failures() -> None:
     storage, _ = _storage(FakeS3(fail_with=RuntimeError("AccessDenied")))
 
     with pytest.raises(AudioStorageError, match="s3://applepie-audio"):
-        await storage.store_audio(b"bytes", input_id="x", filename="clip.wav")
+        await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", filename="clip.wav")
 
 
 @pytest.mark.asyncio
@@ -241,3 +247,15 @@ async def test_audio_storage_closes_its_client() -> None:
     await storage.aclose()
 
     assert fake.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_two_users_with_the_same_input_id_never_share_an_object() -> None:
+    """input_id is client-supplied, so it alone must not name the object."""
+    storage, fake = _storage()
+    other = "0b6f3e1d-2c4a-4f5b-8e9d-7a1c3b5d9e20"
+
+    mine = await storage.store_audio(b"a", user_id=USER_ID, input_id="same", filename="a.wav")
+    theirs = await storage.store_audio(b"b", user_id=other, input_id="same", filename="a.wav")
+
+    assert mine.object_key != theirs.object_key
