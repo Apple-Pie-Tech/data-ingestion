@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import import_module
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 _config = import_module("app.config")
 _schemas = import_module("app.schemas")
@@ -57,9 +58,10 @@ class VectorStoreClient(Protocol):
         metadata: IngestMetadata,
         chunks: list[Chunk],
         embeddings: list[list[float]],
-        source: Literal["text", "audio"],
+        source: str,
         embedding_model: str,
         audio_url: str | None,
+        extra_metadata: Mapping[str, str] | None = None,
     ) -> int: ...
 
 
@@ -127,9 +129,10 @@ class S3VectorStore:
         metadata: IngestMetadata,
         chunks: list[Chunk],
         embeddings: list[list[float]],
-        source: Literal["text", "audio"],
+        source: str,
         embedding_model: str,
         audio_url: str | None,
+        extra_metadata: Mapping[str, str] | None = None,
     ) -> int:
         if len(chunks) != len(embeddings):
             raise VectorStoreError(
@@ -149,6 +152,7 @@ class S3VectorStore:
             source=source,
             embedding_model=embedding_model,
             audio_url=audio_url,
+            extra_metadata=extra_metadata or {},
         )
 
         if not vectors:
@@ -205,9 +209,10 @@ class S3VectorStore:
         metadata: IngestMetadata,
         chunks: list[Chunk],
         embeddings: list[list[float]],
-        source: Literal["text", "audio"],
+        source: str,
         embedding_model: str,
         audio_url: str | None,
+        extra_metadata: Mapping[str, str],
     ) -> list[dict[str, Any]]:
         vectors: list[dict[str, Any]] = []
         for chunk, embedding in zip(chunks, embeddings, strict=True):
@@ -243,6 +248,13 @@ class S3VectorStore:
             }
             if audio_url is not None:
                 chunk_metadata["audio_url"] = audio_url
+            # Provenance tags (an import's operator and file hash) sit beside the
+            # core keys and may never replace one: a tag named user_id would
+            # misattribute the chunk.
+            clashing = sorted(set(extra_metadata) & set(chunk_metadata))
+            if clashing:
+                raise VectorStoreError(f"extra metadata may not overwrite {clashing}")
+            chunk_metadata.update(extra_metadata)
 
             validate_filterable_metadata_size(chunk_metadata, label=f"chunk {chunk.chunk_index}")
 
@@ -251,8 +263,9 @@ class S3VectorStore:
                     # Keys are plain strings in S3 Vectors, so the uuid5 is no
                     # longer forced by the backend. It is kept because it is the
                     # dedupe contract: re-ingesting an input_id must overwrite
-                    # its chunks rather than accumulate duplicates, and
-                    # pdf-parser relies on the same scheme under a `pdf:` prefix.
+                    # its chunks rather than accumulate duplicates. The admin
+                    # PDF import's input ids (`pdf-import-<sha256>`) keep its
+                    # keys apart from recordings'.
                     "key": str(
                         uuid.uuid5(
                             uuid.NAMESPACE_URL,

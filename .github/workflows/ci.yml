@@ -36,5 +36,6 @@ jobs:
         # --frozen: install exactly what uv.lock pins and fail rather than
         # resolve. CI must run the dependency set the lock file describes, not
         # whatever resolves today. uv provisions the interpreter requires-python
-        # asks for, so there is no setup-python step.
-        run: uv run --frozen pytest
+        # asks for, so there is no setup-python step. --group import adds pypdf
+        # for the admin PDF import's tests; the Lambda image never installs it.
+        run: uv run --frozen --group import pytest

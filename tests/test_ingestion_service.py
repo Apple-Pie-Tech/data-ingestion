@@ -117,6 +117,7 @@ class FakeVectorStore:
         source: str,
         embedding_model: str,
         audio_url: str | None,
+        extra_metadata: dict[str, str] | None = None,
     ) -> int:
         self.calls.append(
             {

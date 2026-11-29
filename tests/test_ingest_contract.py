@@ -112,6 +112,7 @@ class FakeVectorStore:
         source: str,
         embedding_model: str,
         audio_url: str | None,
+        extra_metadata: dict[str, str] | None = None,
     ) -> int:
         return len(chunks)
 
@@ -126,6 +127,7 @@ class FailingVectorStore:
         source: str,
         embedding_model: str,
         audio_url: str | None,
+        extra_metadata: dict[str, str] | None = None,
     ) -> int:
         raise VectorStoreError("S3 Vectors put_vectors failed")
 
