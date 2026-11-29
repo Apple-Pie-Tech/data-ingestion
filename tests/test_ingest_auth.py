@@ -18,7 +18,7 @@ _schemas = import_module("app.schemas")
 app = _main.app
 get_ingestion_service = _main.get_ingestion_service
 get_settings = _main.get_settings
-get_story_labeling_trigger = _main.get_story_labeling_trigger
+get_topic_run_queue = _main.get_topic_run_queue
 Settings = _main.Settings
 IngestMetadata = _schemas.IngestMetadata
 IngestResult = _schemas.IngestResult
@@ -44,8 +44,8 @@ class _FakeIngestionService:
         )
 
 
-class _FakeStoryLabelingTrigger:
-    async def trigger_cluster_labels(self, *, metadata: IngestMetadata, source: str) -> None:
+class _FakeTopicRunQueue:
+    async def enqueue_topic_run(self, *, user_id: str, input_id: str) -> None:
         return None
 
 
@@ -69,7 +69,7 @@ def _text_fields() -> dict[str, tuple[None, str, None]]:
 def _override(settings: Settings) -> None:
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_ingestion_service] = _FakeIngestionService
-    app.dependency_overrides[get_story_labeling_trigger] = _FakeStoryLabelingTrigger
+    app.dependency_overrides[get_topic_run_queue] = _FakeTopicRunQueue
 
 
 def test_ingest_without_api_key_header_is_rejected() -> None:

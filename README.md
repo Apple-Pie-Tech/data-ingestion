@@ -59,7 +59,7 @@ fields:
 
 For browser-based UI clients, the service must answer CORS preflights for the allowed web origins. The current app supports a comma-separated `CORS_ALLOW_ORIGINS` env var and defaults it to common local Expo web origins.
 
-After a successful ingest, the app can optionally trigger the story-labeling service through `POST /cluster-labels`. This trigger is config-driven (`STORY_LABELING_ENABLED`, `STORY_LABELING_API_BASE_URL`) and runs as a best-effort side effect so labeling failures do not turn a successful ingest into an ingest error.
+After a successful ingest, the app sends `{user_id, input_id}` (ids only) to the topic-run SQS FIFO queue (`TOPIC_RUN_QUEUE_URL`, `app/labeling_queue.py`, ADR-0006), which story-labeling-api consumes. The message group is the user id, so one user's runs never overlap; the deduplication id is a hash of user id and input id, so only an exact retry is dropped. The send happens before the response and is best-effort: a failed send is logged as `topic_run_enqueue_failed` and the ingest still succeeds, because the user's next run rebuilds their whole map. With the URL unset (local runs) no topic run is asked for.
 
 Rules:
 
@@ -186,8 +186,8 @@ Open question resolved: **What vector size should Qdrant use?** Use `1536` for `
 >   `NotFoundException` creates the index (`ConflictException` counts as created), then the
 >   write is retried once. Terraform creates only the bucket (`S3_VECTOR_BUCKET`).
 > - The IAM role can `PutVectors` and `CreateIndex` on `index/user-*` only, and cannot list indexes.
-> - The topic-run trigger carries `X-Ingest-User-Id`, so story-labeling rebuilds only that
->   user's topics.
+> - The topic-run message carries the user id, so story-labeling rebuilds only that user's
+>   topics.
 
 #### Historical: Qdrant storage
 

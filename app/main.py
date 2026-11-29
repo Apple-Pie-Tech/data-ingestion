@@ -7,7 +7,6 @@ from importlib import import_module
 from typing import Annotated
 
 from fastapi import (
-    BackgroundTasks,
     Depends,
     FastAPI,
     File,
@@ -24,7 +23,7 @@ _audio_storage = import_module("app.audio_storage")
 _embeddings = import_module("app.embeddings")
 _ingestion = import_module("app.ingestion")
 _schemas = import_module("app.schemas")
-_story_labeling = import_module("app.story_labeling")
+_labeling_queue = import_module("app.labeling_queue")
 _transcription = import_module("app.transcription")
 _vector_store = import_module("app.vector_store")
 _supabase_jwt = import_module("app.supabase_jwt")
@@ -40,10 +39,8 @@ IngestionValidationError = _ingestion.IngestionValidationError
 IngestMetadata = _schemas.IngestMetadata
 IngestRequest = _schemas.IngestRequest
 IngestResult = _schemas.IngestResult
-StoryLabelingTrigger = _story_labeling.StoryLabelingTrigger
-StoryLabelingTriggerClient = _story_labeling.StoryLabelingTriggerClient
-StoryLabelingTriggerConfigurationError = _story_labeling.StoryLabelingTriggerConfigurationError
-StoryLabelingTriggerError = _story_labeling.StoryLabelingTriggerError
+TopicRunQueue = _labeling_queue.TopicRunQueue
+SqsTopicRunQueue = _labeling_queue.SqsTopicRunQueue
 TranscriptionError = _transcription.TranscriptionError
 VectorStoreError = _vector_store.VectorStoreError
 SupabaseIdentity = _supabase_jwt.SupabaseIdentity
@@ -223,14 +220,20 @@ async def get_ingestion_service(
         await service.aclose()
 
 
-async def get_story_labeling_trigger(
+def get_topic_run_queue(
     settings: Annotated[Settings, Depends(get_settings)],
-) -> AsyncIterator[StoryLabelingTrigger]:
-    trigger = StoryLabelingTriggerClient(settings)
-    try:
-        yield trigger
-    finally:
-        await trigger.aclose()
+) -> TopicRunQueue | None:
+    # Unset locally, where there is no queue: the ingest still succeeds and no
+    # topic run is asked for. Terraform always sets it.
+    if not settings.topic_run_queue_url:
+        return None
+    return _cached_topic_run_queue(settings.topic_run_queue_url, settings.aws_region)
+
+
+@lru_cache(maxsize=4)
+def _cached_topic_run_queue(queue_url: str, region: str) -> TopicRunQueue:
+    # One boto3 client per execution environment, not one per request.
+    return SqsTopicRunQueue(queue_url, region=region)
 
 
 async def parse_ingest_request(
@@ -285,10 +288,9 @@ async def parse_ingest_request(
     dependencies=[Depends(require_ingest_api_key), Depends(get_supabase_identity)],
 )
 async def ingest(
-    background_tasks: BackgroundTasks,
     request: Annotated[IngestRequest, Depends(parse_ingest_request)],
     service: Annotated[IngestionService, Depends(get_ingestion_service)],
-    story_labeling_trigger: Annotated[StoryLabelingTrigger, Depends(get_story_labeling_trigger)],
+    topic_run_queue: Annotated[TopicRunQueue | None, Depends(get_topic_run_queue)],
     # Declared again as a parameter to read the claims. FastAPI caches a
     # dependency by callable within a request, so it still runs exactly once.
     identity: Annotated[SupabaseIdentity | None, Depends(get_supabase_identity)] = None,
@@ -315,16 +317,7 @@ async def ingest(
             text=request.text,
             audio_file=_build_audio_file(request),
         )
-        _schedule_story_labeling_trigger(
-            background_tasks,
-            trigger=story_labeling_trigger,
-            metadata=request.metadata,
-            source=request.source,
-        )
-        return result
     except HTTPException:
-        raise
-    except StoryLabelingTriggerConfigurationError:
         raise
     except IngestionValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -348,6 +341,9 @@ async def ingest(
         logger.exception("ingest failed with an unhandled error")
         raise HTTPException(status_code=500, detail="internal_server_error") from exc
 
+    await _enqueue_topic_run(topic_run_queue, request.metadata)
+    return result
+
 
 def _build_audio_file(request: IngestRequest) -> AudioFile | None:
     if request.audio_bytes is None:
@@ -360,29 +356,17 @@ def _build_audio_file(request: IngestRequest) -> AudioFile | None:
     )
 
 
-def _schedule_story_labeling_trigger(
-    background_tasks: BackgroundTasks,
-    *,
-    trigger: StoryLabelingTrigger,
-    metadata: IngestMetadata,
-    source: str,
-) -> None:
-    if isinstance(trigger, StoryLabelingTriggerClient) and not trigger.enabled:
+async def _enqueue_topic_run(queue: TopicRunQueue | None, metadata: IngestMetadata) -> None:
+    """Ask for this user's topic run (ADR-0006), synchronously but never fatally.
+
+    Sent before the response rather than as a background task, which Lambda
+    may freeze once the response is out. A failed send is logged, not raised:
+    the chunks are stored, and the user's next run rebuilds their whole map,
+    this recording included.
+    """
+    if queue is None:
         return
-
-    background_tasks.add_task(_run_story_labeling_trigger, trigger, metadata, source)
-
-
-async def _run_story_labeling_trigger(
-    trigger: StoryLabelingTrigger,
-    metadata: IngestMetadata,
-    source: str,
-) -> None:
     try:
-        await trigger.trigger_cluster_labels(metadata=metadata, source=source)
-    except StoryLabelingTriggerError as exc:
-        logger.warning(
-            "story labeling trigger failed for %s: %s",
-            metadata.input_id,
-            exc,
-        )
+        await queue.enqueue_topic_run(user_id=metadata.user_id, input_id=metadata.input_id)
+    except Exception:
+        logger.exception("topic_run_enqueue_failed input_id=%s", metadata.input_id)

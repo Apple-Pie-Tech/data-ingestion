@@ -28,7 +28,7 @@ _supabase_jwt = import_module("app.supabase_jwt")
 app = _main.app
 get_ingestion_service = _main.get_ingestion_service
 get_settings = _main.get_settings
-get_story_labeling_trigger = _main.get_story_labeling_trigger
+get_topic_run_queue = _main.get_topic_run_queue
 get_supabase_verifier = _main.get_supabase_verifier
 Settings = _main.Settings
 IngestMetadata = _schemas.IngestMetadata
@@ -61,8 +61,8 @@ class _FakeIngestionService:
         )
 
 
-class _FakeStoryLabelingTrigger:
-    async def trigger_cluster_labels(self, *, metadata: IngestMetadata, source: str) -> None:
+class _FakeTopicRunQueue:
+    async def enqueue_topic_run(self, *, user_id: str, input_id: str) -> None:
         return None
 
 
@@ -129,7 +129,7 @@ def _configured(*, error: Exception | None = None) -> None:
     """SUPABASE_URL set, with the JWKS served from memory."""
     app.dependency_overrides[get_settings] = lambda: Settings(supabase_url=SUPABASE_URL)
     app.dependency_overrides[get_ingestion_service] = _FakeIngestionService
-    app.dependency_overrides[get_story_labeling_trigger] = _FakeStoryLabelingTrigger
+    app.dependency_overrides[get_topic_run_queue] = _FakeTopicRunQueue
     app.dependency_overrides[get_supabase_verifier] = lambda: SupabaseJwtVerifier(
         supabase_url=SUPABASE_URL,
         audience="authenticated",
@@ -140,7 +140,7 @@ def _configured(*, error: Exception | None = None) -> None:
 def _unconfigured() -> None:
     app.dependency_overrides[get_settings] = lambda: Settings(supabase_url=None)
     app.dependency_overrides[get_ingestion_service] = _FakeIngestionService
-    app.dependency_overrides[get_story_labeling_trigger] = _FakeStoryLabelingTrigger
+    app.dependency_overrides[get_topic_run_queue] = _FakeTopicRunQueue
 
 
 @pytest.fixture(autouse=True)
