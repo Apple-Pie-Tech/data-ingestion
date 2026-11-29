@@ -2,64 +2,61 @@
 
 ## Repo purpose
 - FastAPI service that accepts `text` or `audio` plus `metadata` at `POST /ingest`.
-- Audio is transcribed with Gradium, text is chunked semantically, embeddings are generated with Azure OpenAI, and chunks are upserted into Qdrant.
+- Audio is transcribed with Gradium, text is chunked semantically (Chonkie, with short
+  chunks merged forward up to `MIN_CHUNK_CHARS`), embedded with Cohere Embed v4 on Amazon
+  Bedrock (1536 dimensions), and written to Amazon S3 Vectors, one index per user
+  (`user-` + `sha256(user_id)[:32]`, created on the user's first recording; ADR-0003).
+- Audio is stored privately in S3 under `audio/{user_id}/{input_id}/source{suffix}`.
+- After each ingest the service sends `{user_id, input_id}` to the topic-run SQS FIFO queue
+  that story-labeling-api consumes (ADR-0006).
+- `app/cli/import_pdf.py` (`import-pdf`) is the admin PDF import into an existing user's
+  index (ADR-0011); see the README.
 
-## Current state
-- Local and deployed text ingest works.
-- Local and deployed WAV ingest works for the tested sample file.
-- Koyeb deployment verified healthy after the latest fixes.
-- Qdrant upserts verified end-to-end for both text and audio flows.
+## Runtime
+- AWS Lambda (arm64, ADR-0012), container image with the Lambda Web Adapter, behind a
+  function URL. Terraform in the `infrastructure` repo (`aws/`) owns the function, its
+  environment, IAM and the queue; this repo's `deploy.yml` only pushes the image and calls
+  `lambda:UpdateFunctionCode`.
+- A push to `main` deploys to dev; prod is deployed by dispatching `deploy.yml` with
+  `environment=prod`.
+- Secrets (Gradium key, ingest key) come from Secrets Manager by ARN
+  (`*_SECRET_ARN`), resolved once in `app/config.py:get_settings`.
 
-## Latest fixes
-- `4aceb8e` `fix qdrant ids`
-  - Qdrant point IDs were changed from `<input_id>:<chunk_index>` strings to deterministic UUIDv5 values because the target Qdrant instance rejected the old string IDs.
-- `4f51d52` `fix gradium wav`
-  - Gradium transcription adapter defaults to `/post/speech/asr`. (The legacy-path rewrite this commit added was later removed: `GRADIUM_TRANSCRIPTION_PATH` is now used verbatim.)
-  - WAV uploads are converted to mono `pcm_16000` before the Gradium REST call.
-  - `.env.example` now points `GRADIUM_API_BASE_URL` at `https://api.gradium.ai/api`.
+## Auth on `POST /ingest`
+- `Authorization: Bearer <Supabase access token>` is verified against the project's ES256
+  JWKS (`SUPABASE_URL`). The token's `sub` must equal `metadata.user_id` (403 otherwise),
+  and `user_id` must be a canonical UUID (400 otherwise).
+- `SUPABASE_URL` unset fails closed: `/ingest` answers 503 `auth_not_configured`. Only
+  `ALLOW_UNAUTHENTICATED_LOCAL=true` (local development; `.env.example` and
+  `docker-compose.yml` set it, Terraform never does) skips verification.
+- `INGEST_API_KEY` (`x-api-key`) is an extra deterrent only: the UI ships it in its bundle.
+  Unset skips that check. `/health` is always unauthenticated.
 
-## Verified deployed result
-- Deployed app URL: `https://misleading-dotty-trigub-tech-89f74bab.koyeb.app`
-- Verified Koyeb deployment: `9afd41d6-221f-49e5-bcc6-9ceb3363c905`
-- Verified WAV ingest response:
-  - `{"input_id":"koyeb-audio-1778942112","status":"indexed","chunks":3}`
-- Verified Qdrant retrieval for that ingest:
-  - 3 points retrieved
-  - payload `input_id = koyeb-audio-1778942112`
-  - payload `source = audio`
-  - chunk indices `0`, `1`, `2`
+## Idempotency
+- Chunk keys are `uuid5(NAMESPACE_URL, "<input_id>:<chunk_index>")`, so re-ingesting an
+  `input_id` overwrites its chunks; the audio object key is fixed per user and `input_id`.
+- The topic-run send is retried with backoff and keeps its deduplication id
+  (`sha256("<user_id>:<input_id>")`). If every attempt fails, `/ingest` answers 503
+  `topic_run_enqueue_failed` and the client retries the whole ingest.
 
-## Important implementation notes
-- The README is partially stale.
-  - It still describes Qdrant point IDs as `<input_id>:<chunk_index>`.
-  - Actual implementation now uses deterministic UUIDv5 IDs derived from that string.
-- Gradium REST behavior for this repo is currently:
-  - send raw request body, not multipart
-  - use `x-api-key`
-  - use `/post/speech/asr`
-  - for WAV input, convert to `audio/pcm` and set `input_format=pcm_16000`
-- The app boundary remains multipart/form-data; only the Gradium adapter uses raw request bodies.
+## Gradium notes
+- Raw request body (not multipart), `x-api-key` header, path `GRADIUM_TRANSCRIPTION_PATH`
+  used verbatim (default `/post/speech/asr`).
+- WAV uploads are converted to mono `pcm_16000` (`input_format=pcm_16000`). Standard PCM
+  WAVs are the supported expectation; compressed or float WAVs may still fail.
 
-## Known caveats
-- Do **not** assume every `.wav` file will work.
-  - Standard PCM WAVs are the supported expectation.
-  - Compressed WAV variants or float WAVs may still fail.
-- Resampling to 16 kHz is now part of the compatibility path.
-  - This solved the verified Gradium failure for the tested file.
-  - If transcription quality issues appear on other audio shapes, inspect this path first.
-- `INGEST_API_KEY` is enforced on `POST /ingest` via the `x-api-key` header (`app/main.py: require_ingest_api_key`). When the setting is unset or blank the check is skipped and the app logs a warning at startup, so local dev keeps working; `/health` is always unauthenticated.
+## High-signal commands
+- Full suite (as CI runs it): `uv run --frozen --group import pytest`
+- Local app: `uv run uvicorn app.main:app --host 127.0.0.1 --port 8000` with a `.env`
+  copied from `.env.example`. Real ingest needs AWS credentials
+  (`eval "$(aws configure export-credentials --format env)"`), `S3_VECTOR_BUCKET` and a
+  Gradium key for audio; there are no local emulators.
+- Local text ingest:
+  `curl -X POST http://127.0.0.1:8000/ingest -F 'metadata={"input_id":"t1","user_id":"<uuid>","timestamp":"2026-01-01T00:00:00Z"}' -F 'text=hello'`
 
-## High-signal test commands
-- Local unit/integration checks:
-  - `uv run pytest tests/test_transcription.py -q`
-  - `uv run pytest tests/test_ingestion_service.py tests/test_ingest_contract.py -q`
-- Local app run:
-  - `uv run uvicorn app.main:app --host 127.0.0.1 --port 8001`
-- Local WAV ingest shape:
-  - `curl -X POST http://127.0.0.1:8001/ingest -F 'metadata={...}' -F 'audio=@speech_FpoHBz8vLyg.wav;type=audio/wav'`
-
-## If this breaks again
+## If this breaks
 1. Reproduce through `/ingest`, not by calling helpers directly.
-2. Verify the Gradium adapter request path, content type, and `input_format`.
-3. If Qdrant indexing fails, check deterministic UUID generation first.
-4. Confirm the deployed app is actually on the expected Koyeb deployment before debugging runtime behavior.
+2. Check CloudWatch logs for `ingest failed:` lines; each 5xx detail maps to one dependency
+   (`audio_storage_unavailable`, `transcription_unavailable`, `embedding_unavailable`,
+   `vector_store_unavailable`, `topic_run_enqueue_failed`, `auth_not_configured`).
+3. For transcription failures, check the Gradium path, content type and `input_format`.
