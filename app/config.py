@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     embedding_dim: int = 1536
 
     semantic_similarity_threshold: float = 0.8
-    min_chunk_chars: int = 350
+    min_chunk_chars: int = 800
     max_chunk_chars: int = 1400
     # Chonkie's chunk_size is a TOKEN budget, not a character budget. It previously
     # received max_chunk_chars (1400), asking for chunks ~4x larger than intended;

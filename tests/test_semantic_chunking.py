@@ -11,6 +11,7 @@ _chonkie_base = import_module("chonkie.embeddings.base")
 Settings = _config.Settings
 SemanticChunkerAdapter = _semantic_chunking.SemanticChunkerAdapter
 normalize_text = _semantic_chunking.normalize_text
+merge_short_chunks = _semantic_chunking.merge_short_chunks
 BaseEmbeddings = _chonkie_base.BaseEmbeddings
 
 
@@ -49,6 +50,7 @@ def test_topic_boundary_chunking_returns_multiple_chunks_and_preserves_normalize
     adapter = SemanticChunkerAdapter(
         make_settings(),
         embedding_model=FakeEmbeddings(),
+        min_chunk_chars=0,
     )
     transcript = """
     We peeled the apples and mixed them with cinnamon until the filling smelled sweet.
@@ -110,3 +112,55 @@ def test_chunk_metadata_uses_settings_values_for_chunking_tunables() -> None:
     assert all(chunk.metadata["overlap_sentences"] == 2 for chunk in chunks)
     assert all(chunk.metadata["min_chunk_chars"] == 123 for chunk in chunks)
     assert all(chunk.metadata["max_chunk_chars"] == 456 for chunk in chunks)
+
+
+def test_merge_short_chunks_folds_short_chunks_forward_until_long_enough() -> None:
+    pieces = ["Yes. ", "Sure, she says. ", "Then we walked to the lab together. "]
+
+    merged = merge_short_chunks(pieces, 20)
+
+    assert merged == ["Yes. Sure, she says. ", "Then we walked to the lab together. "]
+
+
+def test_merge_short_chunks_folds_a_short_tail_into_the_previous_chunk() -> None:
+    merged = merge_short_chunks(["We built a radio from spare parts. ", "Done."], 20)
+
+    assert merged == ["We built a radio from spare parts. Done."]
+
+
+def test_merge_short_chunks_keeps_a_lone_short_chunk_and_never_loses_text() -> None:
+    pieces = ["a. ", "b. ", "c. ", "A much longer closing sentence here."]
+
+    assert merge_short_chunks(["Hi."], 100) == ["Hi."]
+    assert "".join(merge_short_chunks(pieces, 10)) == "".join(pieces)
+
+
+def test_merge_short_chunks_with_zero_minimum_returns_input_unchanged() -> None:
+    pieces = ["a. ", "b. "]
+
+    assert merge_short_chunks(pieces, 0) == pieces
+
+
+def test_adapter_enforces_min_chunk_chars_from_settings() -> None:
+    settings = Settings(
+        bedrock_embeddings_model="cohere.embed-v4:0",
+        embedding_model="cohere.embed-v4:0",
+        embedding_dim=1536,
+        min_chunk_chars=200,
+    )
+    adapter = SemanticChunkerAdapter(settings, embedding_model=FakeEmbeddings())
+    transcript = (
+        "Apples baked slowly. Vector search was fast. Cinnamon filled the kitchen. "
+        "The embedding index grew. Pastry cooled on the rack. The database answered. "
+        "We ate the apple pie. Latency dropped again."
+    )
+
+    chunks = adapter.chunk(transcript)
+
+    assert all(len(chunk.text) >= 200 for chunk in chunks) or len(chunks) == 1
+    assert [chunk.chunk_index for chunk in chunks] == list(range(len(chunks)))
+    assert "".join(chunk.text for chunk in chunks) == normalize_text(transcript)
+
+
+def test_min_chunk_chars_default_is_800() -> None:
+    assert Settings(_env_file=None).min_chunk_chars == 800
