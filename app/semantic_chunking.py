@@ -221,7 +221,8 @@ class SemanticChunkerAdapter:
             "similarity_threshold": self._config.similarity_threshold,
             "overlap_sentences": self._config.similarity_window,
             "min_chunk_chars": self._config.min_chunk_chars,
-            "max_chunk_chars": self._config.max_chunk_chars,
+            # A soft target: merge_short_chunks may exceed it (ADR-0005).
+            "target_max_chunk_chars": self._config.max_chunk_chars,
             "max_chunk_tokens": self._config.max_chunk_tokens,
             "chunk_length": chunk_length,
         }

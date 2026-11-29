@@ -236,6 +236,10 @@ class S3VectorStore:
                     chunk.metadata,
                     "overlap_sentences",
                 ),
+                "target_max_chunk_chars": _get_required_chunk_metadata(
+                    chunk.metadata,
+                    "target_max_chunk_chars",
+                ),
             }
             if audio_url is not None:
                 chunk_metadata["audio_url"] = audio_url

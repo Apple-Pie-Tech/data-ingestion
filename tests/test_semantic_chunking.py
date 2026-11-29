@@ -111,7 +111,10 @@ def test_chunk_metadata_uses_settings_values_for_chunking_tunables() -> None:
     assert all(chunk.metadata["similarity_threshold"] == 0.66 for chunk in chunks)
     assert all(chunk.metadata["overlap_sentences"] == 2 for chunk in chunks)
     assert all(chunk.metadata["min_chunk_chars"] == 123 for chunk in chunks)
-    assert all(chunk.metadata["max_chunk_chars"] == 456 for chunk in chunks)
+    # The maximum is a soft target (merged chunks may exceed it), so it is
+    # recorded under a name that says so.
+    assert all(chunk.metadata["target_max_chunk_chars"] == 456 for chunk in chunks)
+    assert all("max_chunk_chars" not in chunk.metadata for chunk in chunks)
 
 
 def test_merge_short_chunks_folds_short_chunks_forward_until_long_enough() -> None:
