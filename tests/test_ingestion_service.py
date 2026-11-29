@@ -22,7 +22,7 @@ Chunk = _semantic_chunking.Chunk
 def make_metadata() -> IngestMetadata:
     return IngestMetadata(
         input_id="sample-input-001",
-        user_id="user-123",
+        user_id="3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
         timestamp=datetime(2026, 5, 16, 12, 0, tzinfo=UTC),
     )
 

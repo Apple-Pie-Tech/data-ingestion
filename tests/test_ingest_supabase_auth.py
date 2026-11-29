@@ -39,7 +39,7 @@ SUPABASE_URL = "https://project.supabase.co"
 ISSUER = f"{SUPABASE_URL}/auth/v1"
 # Matches the user_id in the multipart metadata below; the two must agree or the
 # identity-binding check rejects the request, which is the point of that check.
-USER_ID = "user-123"
+USER_ID = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
 KID = "ingest-test-kid"
 
 client = TestClient(app)
@@ -261,7 +261,7 @@ def test_ingesting_under_another_users_id_is_refused() -> None:
 
     response = client.post(
         "/ingest",
-        files=_text_fields(user_id="somebody-else"),
+        files=_text_fields(user_id="0b6f3e1d-2c4a-4f5b-8e9d-7a1c3b5d9e20"),
         headers={"Authorization": f"Bearer {_token()}"},
     )
 

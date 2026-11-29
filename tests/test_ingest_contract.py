@@ -216,7 +216,7 @@ def test_text_only_ingest_uses_fake_service() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 text="hello apple pie",
@@ -239,7 +239,7 @@ def test_text_only_ingest_uses_fake_service() -> None:
             "metadata": IngestMetadata.model_validate(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 }
             ),
@@ -260,7 +260,7 @@ def test_text_only_ingest_succeeds_when_story_labeling_trigger_fails() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 text="hello apple pie",
@@ -281,7 +281,7 @@ def test_text_only_ingest_succeeds_when_story_labeling_trigger_fails() -> None:
             "metadata": IngestMetadata.model_validate(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 }
             ),
@@ -300,7 +300,7 @@ def test_text_wins_over_audio() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 text="hello apple pie",
@@ -326,7 +326,7 @@ def test_text_wins_over_oversized_audio() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 text="hello apple pie",
@@ -351,7 +351,7 @@ def test_audio_upload_preserves_filename_and_content_type() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 audio=b"fake-audio-bytes",
@@ -384,7 +384,7 @@ def test_successful_ingest_response_has_required_json_keys() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 text="hello apple pie",
@@ -439,7 +439,7 @@ def test_audio_ingest_returns_audio_url_when_storage_is_enabled() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 audio=b"fake-audio-bytes",
@@ -476,7 +476,7 @@ def test_audio_storage_failure_returns_503() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 audio=b"fake-audio-bytes",
@@ -504,7 +504,7 @@ def test_vector_store_failure_returns_503() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 text="hello apple pie",
@@ -539,7 +539,7 @@ def test_missing_content_returns_400() -> None:
                 json.dumps(
                     {
                         "input_id": "sample-input-001",
-                        "user_id": "user-123",
+                        "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                         "timestamp": "2026-05-16T12:00:00Z",
                     }
                 ),
@@ -562,7 +562,7 @@ def test_audio_size_is_checked() -> None:
             files=_multipart_fields(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 },
                 audio=b"x" * 10,
@@ -573,3 +573,31 @@ def test_audio_size_is_checked() -> None:
 
     assert response.status_code == 400
     assert response.json()["detail"] == "audio exceeds maximum size"
+
+
+def test_a_user_id_that_is_not_a_uuid_is_refused_before_any_work() -> None:
+    """The user id names the user's index, so only a canonical UUID may reach it."""
+    fake_service = FakeIngestionService()
+    fake_trigger = FakeStoryLabelingTrigger()
+    app.dependency_overrides[get_ingestion_service] = lambda: fake_service
+    app.dependency_overrides[get_story_labeling_trigger] = lambda: fake_trigger
+
+    try:
+        response = client.post(
+            "/ingest",
+            files=_multipart_fields(
+                {
+                    "input_id": "sample-input-001",
+                    "user_id": "user-123",
+                    "timestamp": "2026-05-16T12:00:00Z",
+                },
+                text="hello apple pie",
+            ),
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "user_id must be a UUID"}
+    assert fake_service.calls == []
+    assert fake_trigger.calls == []

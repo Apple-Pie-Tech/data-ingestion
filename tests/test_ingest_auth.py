@@ -56,7 +56,7 @@ def _text_fields() -> dict[str, tuple[None, str, None]]:
             json.dumps(
                 {
                     "input_id": "sample-input-001",
-                    "user_id": "user-123",
+                    "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
                     "timestamp": "2026-05-16T12:00:00Z",
                 }
             ),

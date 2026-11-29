@@ -49,11 +49,10 @@ class Settings(BaseSettings):
     # canonical unsigned one and data-provision-api presigns it at read time.
     s3_audio_bucket: str | None = None
 
-    # S3 Vectors bucket and index, both created by Terraform. The index pins the
-    # dimension and the non-filterable metadata keys at creation time, so this
-    # service validates rather than creates it.
+    # S3 Vectors bucket, created by Terraform. Each user's index inside it is
+    # created by this service on their first recording (app/user_index.py,
+    # ADR-0003); there is no index setting.
     s3_vector_bucket: str | None = None
-    s3_vector_index: str = "apple-pie-story-chunks"
 
     aws_region: str = "us-east-1"
     # Cohere Embed v4 defaults to 1536 dimensions, which is what the existing vector
