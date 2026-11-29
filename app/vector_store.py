@@ -263,8 +263,9 @@ class S3VectorStore:
                     # Keys are plain strings in S3 Vectors, so the uuid5 is no
                     # longer forced by the backend. It is kept because it is the
                     # dedupe contract: re-ingesting an input_id must overwrite
-                    # its chunks rather than accumulate duplicates, and
-                    # pdf-parser relies on the same scheme under a `pdf:` prefix.
+                    # its chunks rather than accumulate duplicates. The admin
+                    # PDF import's input ids (`pdf-import-<sha256>`) keep its
+                    # keys apart from recordings'.
                     "key": str(
                         uuid.uuid5(
                             uuid.NAMESPACE_URL,
