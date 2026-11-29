@@ -20,7 +20,8 @@ Needs:
   * AWS credentials for the stack's account (eval "$(aws configure
     export-credentials --format env)"): the test reads the users' indexes
     directly to check ownership and byte equality, reads the API keys from
-    Secrets Manager, and signs the operator call to story-labeling.
+    Secrets Manager, signs the operator call to story-labeling, and reads
+    story-labeling's log group for case 6.
   * ~/.config/applepie/test-users.env (TEST_USER_{1,2,3}_EMAIL/_PASSWORD).
   * SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (the UI's public values).
 
@@ -196,7 +197,8 @@ def digest(vectors: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(vectors, sort_keys=True).encode()).hexdigest()
 
 
-def ingest(http: httpx.Client, urls: dict[str, str], key: str, user: User, text: str) -> None:
+def ingest(http: httpx.Client, urls: dict[str, str], key: str, user: User, text: str) -> str:
+    """Record `text` for `user`; returns the input id."""
     metadata = {
         "input_id": f"e2e-{user.label}-{uuid.uuid4()}",
         "user_id": user.user_id,
@@ -210,6 +212,33 @@ def ingest(http: httpx.Client, urls: dict[str, str], key: str, user: User, text:
     )
     if response.status_code != 200:
         raise SystemExit(f"ingest for {user.label} failed: HTTP {response.status_code}")
+    return metadata["input_id"]
+
+
+def first_chunk_key(input_id: str) -> str:
+    """The vector key ingest gives a recording's first chunk (app/vector_store.py)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{input_id}:0"))
+
+
+def topic_runs(stack: str, user: User, since_ms: int) -> list[tuple[float, float, str]]:
+    """(start, end, status) of every queued topic run for `user` since `since_ms`, in seconds."""
+    logs = boto3.client("logs", region_name=REGION)
+    user_hash = user.index.removeprefix("user-")
+    kwargs: dict[str, Any] = {
+        "logGroupName": f"/aws/lambda/applepie-{stack}-story-labeling-api",
+        "startTime": since_ms,
+        "filterPattern": f'"topic_run_finished user_id_hash={user_hash}"',
+    }
+    runs = []
+    while True:
+        page = logs.filter_log_events(**kwargs)
+        for event in page["events"]:
+            fields = dict(part.split("=", 1) for part in event["message"].split() if "=" in part)
+            end = event["timestamp"] / 1000
+            runs.append((end - float(fields["seconds"]), end, fields["status"]))
+        if "nextToken" not in page:
+            return sorted(runs)
+        kwargs["nextToken"] = page["nextToken"]
 
 
 def run_topics(urls: dict[str, str], user: User) -> dict[str, Any]:
@@ -390,9 +419,54 @@ def main() -> int:
             listed_c = get(http, urls["provision"] + "/podcasts", c).json()
             check(listed_c == [], "case 5: user C has no podcasts")
 
+        # Case 6: two recordings by A within 10 seconds, no operator run.
+        since_ms = int(time.time() * 1000)
+        started = time.monotonic()
+        quick = [
+            ingest(http, urls, ingest_key, a, f"I remember {topic}. Quick recording {n}.")
+            for n, topic in enumerate(
+                [
+                    "the copper kettle whistling in my aunt's narrow kitchen",
+                    "slicing quinces for jam with my aunt beside the copper kettle",
+                ]
+            )
+        ]
+        elapsed = time.monotonic() - started
+        check(elapsed < 10, f"case 6: two recordings by A within 10 s ({elapsed:.1f} s)")
+        wanted = {first_chunk_key(input_id) for input_id in quick}
+        deadline = time.monotonic() + 600
+        labeled: set[str] = set()
+        while time.monotonic() < deadline and labeled != wanted:
+            time.sleep(15)
+            stored_a = snapshot(s3v, vector_bucket, a.index)
+            labeled = {
+                key
+                for key in wanted
+                if key in stored_a and "clustering_theme" in stored_a[key]["metadata"]
+            }
+        on_map = {
+            point["id"] for point in get(http, urls["provision"] + "/universe", a).json()["points"]
+        }
+        check(
+            labeled == wanted and wanted <= on_map,
+            f"case 6: both quick recordings carry a topic and are on A's map "
+            f"({len(labeled)}/2 labeled, {len(wanted & on_map)}/2 on the map)",
+        )
+        time.sleep(20)  # the last run's log line
+        runs = topic_runs(args.stack, a, since_ms)
+        overlaps = [
+            (earlier, later)
+            for earlier, later in zip(runs, runs[1:], strict=False)
+            if later[0] < earlier[1]
+        ]
+        check(
+            len(runs) >= 1 and not overlaps,
+            f"case 6: A's {len(runs)} queued topic runs never overlapped "
+            f"({[(round(e - s_, 1), status) for s_, e, status in runs]})",
+        )
+
     print(
-        "RESULT "
-        + ("all checks passed" if not check.failures else f"{len(check.failures)} failed")
+        "RESULT " + ("all checks passed" if not check.failures else f"{len(check.failures)} failed")
     )
     return 0 if not check.failures else 1
 
