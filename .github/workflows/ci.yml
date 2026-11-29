@@ -1,0 +1,40 @@
+name: CI
+
+# The test suite. Runs on every pull request, and is also the deploy gate:
+# deploy.yml calls this workflow with `uses: ./.github/workflows/ci.yml` and
+# builds nothing until it is green, so the checks live here once.
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  # Keyed on the workflow too: when deploy.yml calls this one, both run under
+  # the same ref and a shared group would have them cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+
+      - name: Run the test suite
+        # --frozen: install exactly what uv.lock pins and fail rather than
+        # resolve. CI must run the dependency set the lock file describes, not
+        # whatever resolves today. uv provisions the interpreter requires-python
+        # asks for, so there is no setup-python step.
+        run: uv run --frozen pytest
