@@ -5,10 +5,10 @@
 #
 # x86_64 rather than aarch64, recorded because it is a decision not an
 # accident: Graviton is ~20% cheaper, which is nothing inside the always-free
-# Lambda tier, an arm64 build cannot be verified on an x86_64 host without
-# installing qemu binfmt, and story-labeling-api cannot go arm64 at all
-# (hdbscan publishes no aarch64 wheel). A uniform x86_64 keeps all three
-# services on one verified architecture. Flipping is this one argument.
+# Lambda tier, and an arm64 build cannot be verified on an x86_64 host without
+# installing qemu binfmt. A uniform x86_64 keeps all three services on one
+# verified architecture until ADR-0012 moves them to arm64. Flipping is this
+# one argument plus the function's architecture.
 ARG LWA_ARCH=x86_64
 FROM public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0-${LWA_ARCH} AS lambda-adapter
 
