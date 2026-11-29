@@ -142,6 +142,7 @@ class IngestionService:
         try:
             return await self._get_audio_storage().store_audio(
                 audio_file.content,
+                user_id=metadata.user_id,
                 input_id=metadata.input_id,
                 filename=audio_file.filename,
                 content_type=audio_file.content_type,
