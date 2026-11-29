@@ -366,16 +366,20 @@ def _build_audio_file(request: IngestRequest) -> AudioFile | None:
 
 
 async def _enqueue_topic_run(queue: TopicRunQueue | None, metadata: IngestMetadata) -> None:
-    """Ask for this user's topic run (ADR-0006), synchronously but never fatally.
+    """Ask for this user's topic run (ADR-0006), synchronously, or fail the request.
 
     Sent before the response rather than as a background task, which Lambda
-    may freeze once the response is out. A failed send is logged, not raised:
-    the chunks are stored, and the user's next run rebuilds their whole map,
-    this recording included.
+    may freeze once the response is out. The queue retries a failed send; if
+    it still fails, the request answers 503 so the client retries the whole
+    ingest. That retry is idempotent: the same input_id gives the same chunk
+    keys (overwritten), the same audio object key and the same deduplication
+    id. Without the 503 the recording would stay off the user's map until
+    their next run.
     """
     if queue is None:
         return
     try:
         await queue.enqueue_topic_run(user_id=metadata.user_id, input_id=metadata.input_id)
-    except Exception:
+    except Exception as exc:
         logger.exception("topic_run_enqueue_failed input_id=%s", metadata.input_id)
+        raise HTTPException(status_code=503, detail="topic_run_enqueue_failed") from exc
