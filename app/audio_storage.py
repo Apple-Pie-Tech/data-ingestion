@@ -34,6 +34,7 @@ class AudioStorageClient(Protocol):
         self,
         audio_bytes: bytes,
         *,
+        user_id: str,
         input_id: str,
         filename: str | None = None,
         content_type: str | None = None,
@@ -45,7 +46,11 @@ class AudioStorageClient(Protocol):
 
 
 class S3AudioStorage:
-    """Stores ingested audio in S3 under ``audio/{input_id}/source{suffix}``.
+    """Stores ingested audio in S3 under ``audio/{user_id}/{input_id}/source{suffix}``.
+
+    The owner's id leads the key because input_id is client-supplied: keyed by
+    input_id alone, one user could overwrite another's recording, or delete it
+    through the ingest rollback, by reusing their input_id.
 
     boto3 is synchronous, so every call hops to a worker thread. The service's
     other AWS client (``app/embeddings.py``) does the same: one idiom for both is
@@ -84,11 +89,13 @@ class S3AudioStorage:
         self,
         audio_bytes: bytes,
         *,
+        user_id: str,
         input_id: str,
         filename: str | None = None,
         content_type: str | None = None,
     ) -> StoredAudio:
         object_key = _build_object_key(
+            user_id=user_id,
             input_id=input_id,
             filename=filename,
             content_type=content_type,
@@ -179,8 +186,12 @@ _SUFFIX_BY_AUDIO_CONTENT_TYPE: dict[str, str] = {
 }
 
 
-def _build_object_key(*, input_id: str, filename: str | None, content_type: str | None) -> str:
-    return f"audio/{_sanitize_path_segment(input_id)}/source{_resolve_suffix(filename, content_type)}"
+def _build_object_key(
+    *, user_id: str, input_id: str, filename: str | None, content_type: str | None
+) -> str:
+    owner = _sanitize_path_segment(user_id)
+    recording = _sanitize_path_segment(input_id)
+    return f"audio/{owner}/{recording}/source{_resolve_suffix(filename, content_type)}"
 
 
 def _resolve_suffix(filename: str | None, content_type: str | None) -> str:

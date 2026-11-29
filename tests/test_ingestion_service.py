@@ -145,6 +145,7 @@ class FakeAudioStorage:
         self,
         audio_bytes: bytes,
         *,
+        user_id: str,
         input_id: str,
         filename: str | None = None,
         content_type: str | None = None,
@@ -152,6 +153,7 @@ class FakeAudioStorage:
         self.calls.append(
             {
                 "audio_bytes": audio_bytes,
+                "user_id": user_id,
                 "input_id": input_id,
                 "filename": filename,
                 "content_type": content_type,
@@ -174,6 +176,7 @@ class FailingAudioStorage:
         self,
         audio_bytes: bytes,
         *,
+        user_id: str,
         input_id: str,
         filename: str | None = None,
         content_type: str | None = None,
@@ -298,6 +301,7 @@ async def test_audio_only_uploads_once_and_reuses_same_audio_url() -> None:
     assert audio_storage.calls == [
         {
             "audio_bytes": b"fake-audio-bytes",
+            "user_id": "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41",
             "input_id": "sample-input-001",
             "filename": "sample.wav",
             "content_type": "audio/wav",
