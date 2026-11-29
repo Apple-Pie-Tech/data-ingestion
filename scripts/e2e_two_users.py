@@ -67,8 +67,9 @@ STACKS = {
 USERS_FILE = Path.home() / ".config/applepie/test-users.env"
 NO_STORE = "private, no-store"
 
-# Distinct, recognisable memories per user. Ten recordings each, so the
-# current clusterer (HDBSCAN, min cluster size 10) has enough points to run.
+# Distinct, recognisable memories per user. Ten recordings each: the clusterer
+# needs only CLUSTER_MIN_SIZE (3) chunks, but ten give each user's map room for
+# more than one named topic (B's memories span two subjects).
 TOPICS = {
     "A": [
         "baking sourdough bread with my grandmother on Sunday mornings",

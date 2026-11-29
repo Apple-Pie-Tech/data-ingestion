@@ -64,12 +64,20 @@ def make_chunks() -> list[Chunk]:
         Chunk(
             text="We peeled the apples and dusted them with cinnamon.",
             chunk_index=0,
-            metadata={"similarity_threshold": 0.72, "overlap_sentences": 1},
+            metadata={
+                "similarity_threshold": 0.72,
+                "overlap_sentences": 1,
+                "target_max_chunk_chars": 1400,
+            },
         ),
         Chunk(
             text="Then we measured vector recall against the story archive.",
             chunk_index=1,
-            metadata={"similarity_threshold": 0.72, "overlap_sentences": 1},
+            metadata={
+                "similarity_threshold": 0.72,
+                "overlap_sentences": 1,
+                "target_max_chunk_chars": 1400,
+            },
         ),
     ]
 
@@ -170,6 +178,7 @@ async def test_deterministic_keys_and_flat_metadata_for_upserted_chunks() -> Non
         "embedding_model": "cohere.embed-v4:0",
         "semantic_chunking_break_threshold": 0.72,
         "semantic_chunking_overlap_sentences": 1,
+        "target_max_chunk_chars": 1400,
     }
 
 
@@ -337,7 +346,11 @@ async def test_long_inputs_are_split_across_put_vectors_calls() -> None:
         Chunk(
             text=f"chunk {index}",
             chunk_index=index,
-            metadata={"similarity_threshold": 0.72, "overlap_sentences": 1},
+            metadata={
+                "similarity_threshold": 0.72,
+                "overlap_sentences": 1,
+                "target_max_chunk_chars": 1400,
+            },
         )
         for index in range(count)
     ]
@@ -422,7 +435,11 @@ async def test_oversized_filterable_metadata_fails_with_a_readable_error() -> No
     chunk = Chunk(
         text="x" * 5000,
         chunk_index=0,
-        metadata={"similarity_threshold": 0.72, "overlap_sentences": 1},
+        metadata={
+            "similarity_threshold": 0.72,
+            "overlap_sentences": 1,
+            "target_max_chunk_chars": 1400,
+        },
     )
 
     # The oversized `text` alone must NOT trip the guard.
