@@ -112,7 +112,9 @@ async def test_store_audio_sets_a_real_content_type() -> None:
 async def test_store_audio_falls_back_to_octet_stream_for_unknown_types() -> None:
     storage, fake = _storage()
 
-    stored = await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", filename="clip.unknownext")
+    stored = await storage.store_audio(
+        b"bytes", user_id=USER_ID, input_id="x", filename="clip.unknownext"
+    )
 
     assert stored.object_key == f"audio/{USER_ID}/x/source.unknownext"
     assert fake.put_calls[0]["ContentType"] == "application/octet-stream"
@@ -156,7 +158,9 @@ async def test_a_content_type_only_upload_resolves_a_stable_suffix(
     """
     storage, _ = _storage()
 
-    stored = await storage.store_audio(b"bytes", user_id=USER_ID, input_id="x", content_type=content_type)
+    stored = await storage.store_audio(
+        b"bytes", user_id=USER_ID, input_id="x", content_type=content_type
+    )
 
     assert stored.object_key == expected_key
 
