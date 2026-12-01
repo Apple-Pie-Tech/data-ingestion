@@ -367,7 +367,17 @@ def main() -> int:
             ids = {point["id"] for point in body["points"]}
             labels = {point["label"] for point in body["points"]}
             own_keys = set(stored[user.label])
-            other_keys = set(stored[other.label])
+            # Centroid keys are derived from the cluster id alone (ADR-0003: a key is
+            # namespaced by the index it lives in), so two users' first topics share a
+            # key. Compare chunk keys across users, and check each centroid by its theme.
+            other_keys = {
+                key
+                for key, vector in stored[other.label].items()
+                if not vector["metadata"].get("is_centroid")
+            }
+            own_themes = {
+                v["metadata"].get("clustering_theme") for v in stored[user.label].values()
+            }
             owners = {v["metadata"].get("user_id") for v in stored[user.label].values()}
             check(response.status_code == 200 and len(ids) > 0, f"case 2: {user.label} sees a map")
             check(ids <= own_keys, f"case 2: every point in {user.label}'s map is in their index")
@@ -376,6 +386,10 @@ def main() -> int:
                 f"case 2: none of {other.label}'s points in {user.label}'s map",
             )
             check(owners == {user.user_id}, f"every vector in {user.label}'s index is theirs")
+            check(
+                labels <= own_themes,
+                f"case 2: every topic label in {user.label}'s map is one of their own topics",
+            )
             check(
                 all(e["source_id"] in ids and e["target_id"] in ids for e in body["edges"]),
                 f"case 2: every edge in {user.label}'s map joins their own points",
