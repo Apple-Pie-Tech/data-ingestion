@@ -406,3 +406,46 @@ async def test_gradium_transcriber_rejects_undecodable_audio() -> None:
         await _send_and_capture(
             b"not audio at all", filename="recording.webm", content_type="audio/webm"
         )
+
+
+def _scripted_transcriber(replies: list[str]) -> tuple[GradiumTranscriber, list[int]]:
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200, text=replies[len(calls) - 1])
+
+    client = httpx.AsyncClient(
+        base_url="https://gradium.example", transport=httpx.MockTransport(handler)
+    )
+    return GradiumTranscriber(make_settings(), client=client), calls
+
+
+EMPTY_STREAM = '{"type":"ready","request_id":"r1"}\n{"type":"end_of_stream"}\n'
+
+
+@pytest.mark.asyncio
+async def test_gradium_transcriber_retries_once_when_the_stream_has_no_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transcriber, calls = _scripted_transcriber([EMPTY_STREAM, '{"type":"text","text":"hello"}\n'])
+    try:
+        transcript = await transcriber.transcribe(b"pcm", content_type="audio/pcm")
+    finally:
+        await transcriber.aclose()
+
+    assert transcript == "hello"
+    assert len(calls) == 2
+    assert 'gradium_empty_transcript_retry events={"end_of_stream": 1, "ready": 1}' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_gradium_transcriber_gives_up_after_a_second_empty_stream() -> None:
+    transcriber, calls = _scripted_transcriber([EMPTY_STREAM, EMPTY_STREAM])
+    try:
+        with pytest.raises(TranscriptionError, match='missing text: events=.*"ready": 1'):
+            await transcriber.transcribe(b"pcm", content_type="audio/pcm")
+    finally:
+        await transcriber.aclose()
+
+    assert len(calls) == 2
