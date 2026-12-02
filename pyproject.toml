@@ -26,6 +26,9 @@ dependencies = [
   "chonkie>=0.5.0",
   "tiktoken>=0.7.0",
   "numpy>=2.0.0",
+  # Decodes recorded audio (WebM/Opus from browsers, M4A/AAC from phones) to the
+  # 16 kHz PCM Gradium accepts; Gradium itself reads only WAV, PCM and Ogg.
+  "av>=14",
 ]
 
 [project.scripts]

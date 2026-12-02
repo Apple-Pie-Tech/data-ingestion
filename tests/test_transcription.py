@@ -321,3 +321,88 @@ async def test_gradium_transcriber_sends_language_in_json_config() -> None:
     params = seen_request["params"]
     assert isinstance(params, dict)
     assert json.loads(params["json_config"]) == {"language": "fr"}
+
+
+def build_encoded_audio(*, container: str, codec: str, sample_rate: int, seconds: float) -> bytes:
+    """A real compressed recording, like a browser (WebM/Opus) or phone (M4A/AAC) makes."""
+    av = import_module("av")
+    buffer = BytesIO()
+    output = av.open(buffer, mode="w", format=container)
+    stream = output.add_stream(codec, rate=sample_rate)
+    stream.layout = "mono"
+    sample_count = int(sample_rate * seconds)
+    time = np.arange(sample_count) / sample_rate
+    samples = (0.5 * np.sin(2 * np.pi * 440 * time) * 32767).astype(np.int16).reshape(1, -1)
+    frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="mono")
+    frame.sample_rate = sample_rate
+    for packet in stream.encode(frame):
+        output.mux(packet)
+    for packet in stream.encode(None):
+        output.mux(packet)
+    output.close()
+    return buffer.getvalue()
+
+
+async def _send_and_capture(audio: bytes, *, filename: str, content_type: str) -> dict[str, object]:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["params"] = dict(request.url.params)
+        seen["content_type"] = request.headers.get("content-type", "")
+        seen["body"] = request.content
+        return httpx.Response(200, text='{"type":"text","text":"hello"}\n')
+
+    client = httpx.AsyncClient(
+        base_url="https://gradium.example", transport=httpx.MockTransport(handler)
+    )
+    transcriber = GradiumTranscriber(make_settings(), client=client)
+    try:
+        assert (
+            await transcriber.transcribe(audio, filename=filename, content_type=content_type)
+            == "hello"
+        )
+    finally:
+        await transcriber.aclose()
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("container", "codec", "filename", "content_type"),
+    [
+        ("webm", "libopus", "recording.webm", "audio/webm;codecs=opus"),
+        ("ipod", "aac", "recording.m4a", "audio/mp4"),
+    ],
+)
+async def test_gradium_transcriber_decodes_recorded_audio_to_pcm_16000(
+    container: str, codec: str, filename: str, content_type: str
+) -> None:
+    # Gradium accepts only WAV, PCM and Ogg; the app records WebM (browsers) and M4A (phones).
+    audio = build_encoded_audio(container=container, codec=codec, sample_rate=48_000, seconds=2.0)
+
+    seen = await _send_and_capture(audio, filename=filename, content_type=content_type)
+
+    assert seen["content_type"] == "audio/pcm"
+    assert seen["params"]["input_format"] == "pcm_16000"
+    body = seen["body"]
+    assert isinstance(body, bytes)
+    seconds = len(body) / 2 / 16_000
+    assert 1.8 < seconds < 2.2
+
+
+@pytest.mark.asyncio
+async def test_gradium_transcriber_passes_ogg_through() -> None:
+    audio = build_encoded_audio(container="ogg", codec="libopus", sample_rate=48_000, seconds=1.0)
+
+    seen = await _send_and_capture(audio, filename="recording.ogg", content_type="audio/ogg")
+
+    assert seen["content_type"] == "audio/ogg"
+    assert seen["body"] == audio
+
+
+@pytest.mark.asyncio
+async def test_gradium_transcriber_rejects_undecodable_audio() -> None:
+    with pytest.raises(TranscriptionError, match="could not decode"):
+        await _send_and_capture(
+            b"not audio at all", filename="recording.webm", content_type="audio/webm"
+        )

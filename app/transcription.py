@@ -206,11 +206,20 @@ def _prepare_audio_request(
         filename=filename,
         content_type=content_type,
     )
-    if not _is_wav_content_type(resolved_content_type):
+    if _is_gradium_native_content_type(resolved_content_type):
         return _PreparedAudioRequest(
             body=audio_bytes,
             content_type=resolved_content_type,
             input_format=None,
+        )
+
+    if not _is_wav_content_type(resolved_content_type):
+        # Gradium reads only WAV, PCM and Ogg. Browsers record WebM/Opus and phones
+        # M4A/AAC, so everything else is decoded to the PCM Gradium takes for WAV.
+        return _PreparedAudioRequest(
+            body=_decode_to_pcm_16000(audio_bytes),
+            content_type="audio/pcm",
+            input_format="pcm_16000",
         )
 
     converted_bytes = _convert_wav_to_pcm_16000(audio_bytes)
@@ -226,6 +235,37 @@ def _prepare_audio_request(
         content_type="audio/pcm",
         input_format="pcm_16000",
     )
+
+
+_GRADIUM_NATIVE_CONTENT_TYPES = frozenset({"audio/pcm", "audio/ogg"})
+
+
+def _is_gradium_native_content_type(content_type: str) -> bool:
+    return content_type.split(";", 1)[0].strip().lower() in _GRADIUM_NATIVE_CONTENT_TYPES
+
+
+def _decode_to_pcm_16000(audio_bytes: bytes) -> bytes:
+    """Decode any container and codec FFmpeg knows into 16 kHz mono s16le PCM."""
+    import av  # PyAV bundles FFmpeg; imported here to keep it off the Lambda init path.
+
+    pcm = bytearray()
+    try:
+        with av.open(BytesIO(audio_bytes)) as container:
+            if not container.streams.audio:
+                raise TranscriptionError("could not decode the recording: no audio stream")
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16_000)
+            for frame in container.decode(container.streams.audio[0]):
+                for resampled in resampler.resample(frame):
+                    pcm += resampled.to_ndarray().tobytes()
+            for resampled in resampler.resample(None):
+                pcm += resampled.to_ndarray().tobytes()
+    except av.FFmpegError as exc:
+        raise TranscriptionError(
+            f"could not decode the recording: {exc.__class__.__name__}"
+        ) from exc
+    if not pcm:
+        raise TranscriptionError("could not decode the recording: no audio samples")
+    return bytes(pcm)
 
 
 def _is_wav_content_type(content_type: str) -> bool:
