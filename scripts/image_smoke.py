@@ -14,6 +14,8 @@ cannot work on the architecture it was built for, before Lambda ever sees it:
 4. ``pypdf`` is not installed. It belongs to the admin PDF import's optional
    dependency group (ADR-0011): the service never parses an uploaded PDF, and
    the image should not be able to.
+5. A browser recording (WebM/Opus) decodes to 16 kHz PCM, which loads the
+   FFmpeg libraries PyAV bundles for this architecture.
 
 Prints one JSON line. Needs no network and no AWS credentials.
 """
@@ -54,7 +56,46 @@ def main() -> None:
     if importlib.util.find_spec("pypdf") is not None:
         raise SystemExit("pypdf is installed in the image; it belongs to the 'import' group only")
 
-    print(json.dumps({"machine": machine, "adapter": expected, "import": "ok", "pypdf": "absent"}))
+    from app.transcription import _decode_to_pcm_16000
+
+    pcm = _decode_to_pcm_16000(encoded_tone())
+    if not 30_000 < len(pcm) < 34_000:
+        raise SystemExit(
+            f"decoding a 1 s WebM/Opus tone gave {len(pcm)} PCM bytes, expected about 32000"
+        )
+
+    print(
+        json.dumps(
+            {
+                "machine": machine,
+                "adapter": expected,
+                "import": "ok",
+                "pypdf": "absent",
+                "decode": "ok",
+            }
+        )
+    )
+
+
+def encoded_tone() -> bytes:
+    """One second of a 440 Hz tone as WebM/Opus, the format browsers record."""
+    import io
+
+    import av
+    import numpy as np
+
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="webm") as output:
+        stream = output.add_stream("libopus", rate=48_000)
+        stream.layout = "mono"
+        samples = (0.5 * np.sin(2 * np.pi * 440 * np.arange(48_000) / 48_000) * 32767).astype(
+            np.int16
+        )
+        frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout="mono")
+        frame.sample_rate = 48_000
+        for packet in [*stream.encode(frame), *stream.encode(None)]:
+            output.mux(packet)
+    return buffer.getvalue()
 
 
 if __name__ == "__main__":
