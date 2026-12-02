@@ -11,7 +11,11 @@ from urllib.parse import quote
 
 _config = import_module("app.config")
 
+_memory_records = import_module("app.memory_records")
+
 Settings = _config.Settings
+MemoryRecord = _memory_records.MemoryRecord
+RECORD_FILENAME = _memory_records.RECORD_FILENAME
 
 
 class AudioStorageError(RuntimeError):
@@ -40,17 +44,18 @@ class AudioStorageClient(Protocol):
         content_type: str | None = None,
     ) -> StoredAudio: ...
 
-    async def aclose(self) -> None: ...
+    async def save_record(self, record: MemoryRecord) -> None: ...
 
-    async def delete_audio(self, stored_audio: StoredAudio) -> None: ...
+    async def aclose(self) -> None: ...
 
 
 class S3AudioStorage:
     """Stores ingested audio in S3 under ``audio/{user_id}/{input_id}/source{suffix}``.
 
     The owner's id leads the key because input_id is client-supplied: keyed by
-    input_id alone, one user could overwrite another's recording, or delete it
-    through the ingest rollback, by reusing their input_id.
+    input_id alone, one user could overwrite another's recording by reusing
+    their input_id. Each memory's record (app/memory_records.py) sits beside its
+    audio, at ``audio/{user_id}/{input_id}/record.json``.
 
     boto3 is synchronous, so every call hops to a worker thread. The service's
     other AWS client (``app/embeddings.py``) does the same: one idiom for both is
@@ -136,12 +141,48 @@ class S3AudioStorage:
             return
         await asyncio.to_thread(close)
 
-    async def delete_audio(self, stored_audio: StoredAudio) -> None:
-        await asyncio.to_thread(
-            self._client.delete_object,
-            Bucket=self._bucket,
-            Key=stored_audio.object_key,
+    async def save_record(self, record: MemoryRecord) -> None:
+        """Write the memory's record next to its audio (app/memory_records.py).
+
+        There is deliberately no delete here: an upload is kept even when
+        processing fails, so it can be reprocessed (app/cli/recover.py).
+        """
+        object_key = record_key(user_id=record.user_id, input_id=record.input_id)
+        try:
+            await asyncio.to_thread(
+                self._client.put_object,
+                Bucket=self._bucket,
+                Key=object_key,
+                Body=record.to_json(),
+                ContentType="application/json",
+            )
+        except Exception as exc:
+            raise AudioStorageError(
+                f"failed to store {object_key} in s3://{self._bucket}: {exc}"
+            ) from exc
+
+    async def list_records(self, user_id: str) -> list[MemoryRecord]:
+        """Every record under the user's prefix (operators only: needs List and Get)."""
+        prefix = f"audio/{_sanitize_path_segment(user_id)}/"
+        records: list[MemoryRecord] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self._bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            page = await asyncio.to_thread(self._client.list_objects_v2, **kwargs)
+            for item in page.get("Contents") or []:
+                if item["Key"].endswith("/" + RECORD_FILENAME):
+                    records.append(MemoryRecord.from_json(await self.read_object(item["Key"])))
+            token = page.get("NextContinuationToken")
+            if not token:
+                return records
+
+    async def read_object(self, object_key: str) -> bytes:
+        response = await asyncio.to_thread(
+            self._client.get_object, Bucket=self._bucket, Key=object_key
         )
+        return await asyncio.to_thread(response["Body"].read)
 
     def _object_url(self, object_key: str) -> str:
         """The canonical **unsigned** URL for an object.
@@ -192,6 +233,12 @@ def _build_object_key(
     owner = _sanitize_path_segment(user_id)
     recording = _sanitize_path_segment(input_id)
     return f"audio/{owner}/{recording}/source{_resolve_suffix(filename, content_type)}"
+
+
+def record_key(*, user_id: str, input_id: str) -> str:
+    owner = _sanitize_path_segment(user_id)
+    recording = _sanitize_path_segment(input_id)
+    return f"audio/{owner}/{recording}/{RECORD_FILENAME}"
 
 
 def _resolve_suffix(filename: str | None, content_type: str | None) -> str:

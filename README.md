@@ -229,6 +229,33 @@ Rules:
 
 Open question resolved: **What is the vector DB object?** One object is one semantic chunk, its Azure embedding vector, and metadata payload.
 
+## Kept memories and recovery
+
+Ingest never deletes an upload. Before any processing it writes
+`audio/<user_id>/<input_id>/record.json` next to the audio (text memories get one
+too), and if that write fails the request fails and the client keeps the
+recording to retry. The record then moves to `indexed` (with the transcript and
+chunk count) or `failed` (with the stage and error). The ingest role has no
+`s3:DeleteObject`, and the audio bucket is versioned, so overwritten or deleted
+objects stay restorable for 30 days (`infrastructure/aws/storage.tf`).
+
+The vector index is derived from these records. `recover` rebuilds it, in the
+same import role as `import-pdf`:
+
+```bash
+uv run --frozen recover --stack dev --user <uuid> --list                 # status of every memory
+uv run --frozen recover --stack dev --user <uuid> --reprocess            # everything not indexed
+uv run --frozen recover --stack dev --user <uuid> --reprocess --all      # every memory
+uv run --frozen recover --stack dev --user <uuid> --reprocess --input-id <id>
+uv run --frozen recover --stack dev --user <uuid> --rebuild-map          # one topic run
+```
+
+Reprocessing transcribes kept audio afresh (or re-chunks a text memory's text),
+overwrites the memory's chunks in place, deletes chunks past the new count and
+queues one topic run. `--rebuild-map` is for a clustering failure: a topic run
+reads the user's whole index, so once story-labeling-api is fixed it rebuilds
+the map without touching any memory.
+
 ## Admin PDF import
 
 `import-pdf` puts a PDF's text into an existing user's private data and queues one

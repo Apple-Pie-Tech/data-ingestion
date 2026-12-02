@@ -67,10 +67,9 @@ Replace the single multipart `POST /ingest` with three steps:
   leaves an object nothing references. The audio bucket has no lifecycle rule
   for this; add one expiring objects under an `incoming/` prefix, or have the
   ingest step move the object into its final key.
-- **The rollback path.** `ingestion.py` deletes the stored audio when indexing
-  fails. That still works, but the object now exists *before* ingest runs, so
-  "delete what we stored" and "delete what the client uploaded" become the same
-  question and need deciding explicitly.
+- **Kept uploads.** `ingestion.py` never deletes stored audio: a failed ingest
+  leaves the object and a `failed` record beside it (`app/memory_records.py`)
+  for `recover` to reprocess. A presigned upload fits that model as is.
 - **CORS on the bucket.** A browser PUT straight to S3 needs a CORS
   configuration on the audio bucket, which it does not have today. That is the
   one piece that makes the bucket's configuration browser-facing, so scope the

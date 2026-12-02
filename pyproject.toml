@@ -34,6 +34,8 @@ dependencies = [
 [project.scripts]
 # Admin PDF import (ADR-0011). Needs the optional group: uv run --group import import-pdf
 import-pdf = "app.cli.import_pdf:main"
+# Operator recovery of kept memories (app/memory_records.py): list, reprocess, rebuild map.
+recover = "app.cli.recover:main"
 
 [dependency-groups]
 dev = [
