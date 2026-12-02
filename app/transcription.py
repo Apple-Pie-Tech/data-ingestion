@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 import json
+import logging
 import mimetypes
 import wave
 from dataclasses import dataclass
@@ -11,6 +12,7 @@ from typing import Protocol, runtime_checkable
 import httpx
 import numpy as np
 
+logger = logging.getLogger(__name__)
 _config = import_module("app.config")
 
 Settings = _config.Settings
@@ -18,6 +20,30 @@ Settings = _config.Settings
 
 class TranscriptionError(RuntimeError):
     pass
+
+
+class _EmptyTranscriptError(TranscriptionError):
+    """Gradium answered 200 but streamed no text."""
+
+    def __init__(self, summary: str) -> None:
+        super().__init__(f"Gradium transcription response missing text: {summary}")
+        self.summary = summary
+
+
+def _stream_summary(response: httpx.Response) -> str:
+    """Event types and the last event of an NDJSON stream, for logs. No transcript text."""
+    counts: dict[str, int] = {}
+    last = ""
+    for line in response.text.splitlines():
+        if not line.strip():
+            continue
+        last = line.strip()
+        try:
+            event_type = str(json.loads(last).get("type"))
+        except (json.JSONDecodeError, AttributeError):
+            event_type = "unparsable"
+        counts[event_type] = counts.get(event_type, 0) + 1
+    return f"events={json.dumps(counts, sort_keys=True)} last={last[:300]}"
 
 
 class TranscriptionConfigError(TranscriptionError):
@@ -104,6 +130,17 @@ class GradiumTranscriber:
             params["input_format"] = prepared_request.input_format
 
         try:
+            return await self._post_and_parse(prepared_request, params)
+        except _EmptyTranscriptError as first:
+            # Gradium now and then ends a stream after "ready" with no text, for
+            # audio it transcribes fine on a second try. Retry once, visibly.
+            logger.warning("gradium_empty_transcript_retry %s", first.summary)
+        return await self._post_and_parse(prepared_request, params)
+
+    async def _post_and_parse(
+        self, prepared_request: _PreparedAudioRequest, params: dict[str, str]
+    ) -> str:
+        try:
             response = await self._client.post(
                 self._config.path,
                 params=params,
@@ -165,9 +202,7 @@ class GradiumTranscriber:
 
         transcript = " ".join(part for part in transcript_parts if part)
         if not transcript.strip():
-            raise TranscriptionError(
-                f"Gradium transcription response missing text: {_response_excerpt(response)}"
-            )
+            raise _EmptyTranscriptError(_stream_summary(response))
 
         return transcript.strip()
 
