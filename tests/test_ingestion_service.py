@@ -139,7 +139,8 @@ class FakeAudioStorage:
     def __init__(self, url: str) -> None:
         self.url = url
         self.calls: list[dict[str, object]] = []
-        self.deleted: list[object] = []
+        self.records: list[object] = []
+        self.fail_record_writes_from: int | None = None
         self.closed = False
 
     async def store_audio(
@@ -165,8 +166,10 @@ class FakeAudioStorage:
             url=self.url,
         )
 
-    async def delete_audio(self, stored_audio: object) -> None:
-        self.deleted.append(stored_audio)
+    async def save_record(self, record: object) -> None:
+        if self.fail_record_writes_from is not None and len(self.records) >= self.fail_record_writes_from:
+            raise AudioStorageError("record write failed")
+        self.records.append(record)
 
     async def aclose(self) -> None:
         self.closed = True
@@ -184,8 +187,8 @@ class FailingAudioStorage:
     ) -> object:
         raise AudioStorageError("blob upload failed")
 
-    async def delete_audio(self, stored_audio: object) -> None:
-        raise AssertionError("delete_audio should not be called when upload fails")
+    async def save_record(self, record: object) -> None:
+        raise AssertionError("no record is written when the upload itself fails")
 
 
 @pytest.mark.asyncio
@@ -308,8 +311,15 @@ async def test_audio_only_uploads_once_and_reuses_same_audio_url() -> None:
             "content_type": "audio/wav",
         }
     ]
-    assert audio_storage.deleted == []
     assert vector_store.calls[0]["audio_url"] == audio_storage.url
+    assert [r.status for r in audio_storage.records] == ["received", "indexed"]
+    final = audio_storage.records[-1]
+    assert final.transcript == "transcribed speech"
+    assert final.chunks == 2
+    assert final.audio_key == "audio/sample-input-001/source.wav"
+    assert final.audio_filename == "sample.wav"
+    assert final.audio_content_type == "audio/wav"
+    assert final.source == "audio"
 
 
 @pytest.mark.asyncio
@@ -335,36 +345,112 @@ async def test_audio_storage_failure_is_raised() -> None:
         )
 
 
+AUDIO_URL = "https://applepie-audio.s3.us-east-1.amazonaws.com/audio/sample-input-001/source.wav"
+AUDIO = AudioFile(content=b"fake-audio-bytes", filename="sample.wav", content_type="audio/wav")
+
+
+class FailingEmbeddings(FakeEmbeddingsClient):
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        raise _ingestion.EmbeddingError("bedrock throttled")
+
+
+def _records_service(audio_storage: FakeAudioStorage, **overrides: object) -> IngestionService:
+    parts: dict[str, object] = {
+        "transcriber": FakeTranscriber("transcribed speech"),
+        "chunker": FakeChunker(make_chunks()[:1]),
+        "embeddings": FakeEmbeddingsClient(embeddings=[[0.1, 0.2, 0.3, 0.4]]),
+        "vector_store": FakeVectorStore(),
+    }
+    parts.update(overrides)
+    return IngestionService(Settings(audio_storage_enabled=True), audio_storage=audio_storage, **parts)
+
+
 @pytest.mark.asyncio
-async def test_failed_audio_ingest_deletes_uploaded_blob() -> None:
-    audio_storage = FakeAudioStorage(
-        "https://applepie-audio.s3.us-east-1.amazonaws.com/audio/sample-input-001/source.wav"
-    )
+async def test_a_failed_transcription_keeps_the_audio_and_records_the_failure() -> None:
+    audio_storage = FakeAudioStorage(AUDIO_URL)
+    service = _records_service(audio_storage, transcriber=FakeTranscriber("   \n   "))
+
+    with pytest.raises(IngestionValidationError, match="transcript must not be empty"):
+        await service.ingest(metadata=make_metadata(), text=None, audio_file=AUDIO)
+
+    assert not hasattr(audio_storage, "deleted")
+    assert [r.status for r in audio_storage.records] == ["received", "failed"]
+    failed = audio_storage.records[-1]
+    assert failed.audio_key == "audio/sample-input-001/source.wav"
+    assert failed.transcript is None
+    assert failed.error.startswith("IngestionValidationError: transcript must not be empty")
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_transcription_keeps_the_transcript() -> None:
+    audio_storage = FakeAudioStorage(AUDIO_URL)
+    service = _records_service(audio_storage, embeddings=FailingEmbeddings(embeddings=[]))
+
+    with pytest.raises(_ingestion.EmbeddingError):
+        await service.ingest(metadata=make_metadata(), text=None, audio_file=AUDIO)
+
+    failed = audio_storage.records[-1]
+    assert failed.status == "failed"
+    assert failed.transcript == "transcribed speech"
+    assert failed.error == "EmbeddingError: bedrock throttled"
+
+
+@pytest.mark.asyncio
+async def test_a_text_memory_is_recorded_with_its_text() -> None:
+    audio_storage = FakeAudioStorage(AUDIO_URL)
+    service = _records_service(audio_storage)
+
+    await service.ingest(metadata=make_metadata(), text="  Hello\n apple pie ", audio_file=None)
+
+    assert [r.status for r in audio_storage.records] == ["received", "indexed"]
+    assert audio_storage.records[0].transcript == "Hello apple pie"
+    assert audio_storage.records[0].source == "text"
+    assert audio_storage.records[0].audio_key is None
+    assert audio_storage.calls == []
+
+
+@pytest.mark.asyncio
+async def test_no_processing_happens_when_the_record_cannot_be_written() -> None:
+    audio_storage = FakeAudioStorage(AUDIO_URL)
+    audio_storage.fail_record_writes_from = 0
+    vector_store = FakeVectorStore()
+    transcriber = FakeTranscriber("transcribed speech")
+    service = _records_service(audio_storage, vector_store=vector_store, transcriber=transcriber)
+
+    with pytest.raises(AudioStorageError, match="record write failed"):
+        await service.ingest(metadata=make_metadata(), text=None, audio_file=AUDIO)
+
+    assert transcriber.calls == []
+    assert vector_store.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_final_record_write_does_not_fail_an_indexed_memory() -> None:
+    audio_storage = FakeAudioStorage(AUDIO_URL)
+    audio_storage.fail_record_writes_from = 1
+    service = _records_service(audio_storage)
+
+    result = await service.ingest(metadata=make_metadata(), text=None, audio_file=AUDIO)
+
+    assert result.status == "indexed"
+    assert [r.status for r in audio_storage.records] == ["received"]
+
+
+@pytest.mark.asyncio
+async def test_no_record_is_written_when_storage_is_disabled() -> None:
+    audio_storage = FakeAudioStorage(AUDIO_URL)
     service = IngestionService(
-        Settings(audio_storage_enabled=True),
-        transcriber=FakeTranscriber("   \n   "),
+        Settings(audio_storage_enabled=False),
+        transcriber=FakeTranscriber("transcribed speech"),
         chunker=FakeChunker(make_chunks()[:1]),
         embeddings=FakeEmbeddingsClient(embeddings=[[0.1, 0.2, 0.3, 0.4]]),
         vector_store=FakeVectorStore(),
         audio_storage=audio_storage,
     )
 
-    with pytest.raises(IngestionValidationError, match="transcript must not be empty"):
-        await service.ingest(
-            metadata=make_metadata(),
-            text=None,
-            audio_file=AudioFile(
-                content=b"fake-audio-bytes",
-                filename="sample.wav",
-                content_type="audio/wav",
-            ),
-        )
+    await service.ingest(metadata=make_metadata(), text="hello", audio_file=None)
 
-    assert len(audio_storage.deleted) == 1
-    assert audio_storage.deleted[0] == _ingestion.StoredAudio(
-        object_key="audio/sample-input-001/source.wav",
-        url="https://applepie-audio.s3.us-east-1.amazonaws.com/audio/sample-input-001/source.wav",
-    )
+    assert audio_storage.records == []
 
 
 @pytest.mark.asyncio

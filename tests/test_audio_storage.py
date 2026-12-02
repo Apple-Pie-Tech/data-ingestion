@@ -11,6 +11,7 @@ from app.audio_storage import (
     StoredAudio,
 )
 from app.config import Settings
+from app.memory_records import MemoryRecord
 
 USER_ID = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
 
@@ -70,8 +71,7 @@ async def test_store_audio_keeps_the_existing_key_layout() -> None:
 
     ``audio/{user_id}/{input_id}/source{suffix}``: the owner's id comes first,
     so an input_id chosen by one user can never name another user's recording
-    (to overwrite it, or to delete it on rollback). The ingest rollback deletes
-    by this key.
+    (to overwrite it). The memory's record sits beside it under the same prefix.
     """
     storage, fake = _storage()
 
@@ -224,17 +224,45 @@ async def test_store_audio_wraps_transport_failures() -> None:
 
 
 @pytest.mark.asyncio
-async def test_delete_audio_removes_the_stored_key() -> None:
-    """The ingest rollback path depends on this (app/ingestion.py)."""
-    storage, fake = _storage()
+async def test_storage_cannot_delete_audio() -> None:
+    storage, _ = _storage()
 
-    await storage.delete_audio(
-        StoredAudio(object_key="audio/x/source.wav", url="https://example.invalid/x")
+    assert not hasattr(storage, "delete_audio")
+
+
+@pytest.mark.asyncio
+async def test_save_record_writes_json_next_to_the_audio() -> None:
+    storage, fake = _storage()
+    record = MemoryRecord(
+        input_id="rec 1",
+        user_id=USER_ID,
+        timestamp="2026-12-03T10:00:00+00:00",
+        status="received",
+        source="audio",
+        received_at="2026-12-03T10:00:01+00:00",
+        updated_at="2026-12-03T10:00:01+00:00",
+        audio_key=f"audio/{USER_ID}/rec-1/source.webm",
     )
 
-    assert fake.delete_calls == [
-        {"Bucket": "applepie-audio", "Key": "audio/x/source.wav"}
-    ]
+    await storage.save_record(record)
+
+    assert len(fake.put_calls) == 1
+    put = fake.put_calls[0]
+    assert put["Key"] == f"audio/{USER_ID}/rec-1/record.json"
+    assert put["ContentType"] == "application/json"
+    assert MemoryRecord.from_json(put["Body"]) == record
+
+
+@pytest.mark.asyncio
+async def test_save_record_wraps_transport_failures() -> None:
+    storage, _ = _storage(FakeS3(fail_with=RuntimeError("boom")))
+    record = MemoryRecord(
+        input_id="r", user_id=USER_ID, timestamp="t", status="received", source="text",
+        received_at="t", updated_at="t",
+    )
+
+    with pytest.raises(AudioStorageError, match="record.json"):
+        await storage.save_record(record)
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib import import_module
@@ -9,6 +10,7 @@ from typing import Literal, Protocol
 _config = import_module("app.config")
 _audio_storage = import_module("app.audio_storage")
 _embeddings = import_module("app.embeddings")
+_memory_records = import_module("app.memory_records")
 _schemas = import_module("app.schemas")
 _semantic_chunking = import_module("app.semantic_chunking")
 _transcription = import_module("app.transcription")
@@ -21,6 +23,8 @@ S3AudioStorage = _audio_storage.S3AudioStorage
 StoredAudio = _audio_storage.StoredAudio
 EmbeddingClient = _embeddings.EmbeddingClient
 EmbeddingError = _embeddings.EmbeddingError
+MemoryRecord = _memory_records.MemoryRecord
+utc_now = _memory_records.utc_now
 IngestMetadata = _schemas.IngestMetadata
 IngestResult = _schemas.IngestResult
 Chunk = _semantic_chunking.Chunk
@@ -32,6 +36,8 @@ TranscriptionError = _transcription.TranscriptionError
 S3VectorStore = _vector_store.S3VectorStore
 VectorStoreClient = _vector_store.VectorStoreClient
 VectorStoreError = _vector_store.VectorStoreError
+
+logger = logging.getLogger(__name__)
 
 
 class Chunker(Protocol):
@@ -106,7 +112,20 @@ class IngestionService:
         audio_file: AudioFile | None,
         provenance: Provenance | None = None,
     ) -> IngestResult:
-        stored_audio = await self._store_audio_if_needed(metadata=metadata, text=text, audio_file=audio_file)
+        stored_audio = await self._store_audio_if_needed(
+            metadata=metadata, text=text, audio_file=audio_file
+        )
+        # Written before any processing, and required: if it cannot be written
+        # the request fails and the client still holds the recording to retry.
+        # From here on the upload is never deleted (app/memory_records.py).
+        record = await self._open_record(
+            metadata=metadata,
+            text=text,
+            audio_file=audio_file,
+            stored_audio=stored_audio,
+            source=provenance.source if provenance is not None else None,
+        )
+        transcript: str | None = None
         try:
             transcript, source = await self._resolve_transcript(text=text, audio_file=audio_file)
 
@@ -128,16 +147,71 @@ class IngestionService:
                 raise VectorStoreError(
                     "vector store acknowledged an unexpected number of indexed chunks"
                 )
-
-            return IngestResult(
-                input_id=metadata.input_id,
-                status="indexed",
-                chunks=indexed_chunks,
-                audio_url=stored_audio.url if stored_audio is not None else None,
-            )
-        except Exception:
-            await self._cleanup_stored_audio(stored_audio)
+        except Exception as exc:
+            if record is not None:
+                await self._update_record(
+                    record.advanced("failed", transcript=transcript, error=_describe_failure(exc))
+                )
             raise
+
+        if record is not None:
+            await self._update_record(
+                record.advanced("indexed", transcript=transcript, chunks=indexed_chunks, error=None)
+            )
+        return IngestResult(
+            input_id=metadata.input_id,
+            status="indexed",
+            chunks=indexed_chunks,
+            audio_url=stored_audio.url if stored_audio is not None else None,
+        )
+
+    async def _open_record(
+        self,
+        *,
+        metadata: IngestMetadata,
+        text: str | None,
+        audio_file: AudioFile | None,
+        stored_audio: StoredAudio | None,
+        source: str | None,
+    ) -> MemoryRecord | None:
+        if not self._settings.audio_storage_enabled:
+            return None
+
+        normalized_text = normalize_text(text or "")
+        now = utc_now()
+        record = MemoryRecord(
+            input_id=metadata.input_id,
+            user_id=metadata.user_id,
+            timestamp=metadata.timestamp.isoformat(),
+            status="received",
+            source=source or ("text" if normalized_text else "audio"),
+            received_at=now,
+            updated_at=now,
+            audio_key=stored_audio.object_key if stored_audio is not None else None,
+            audio_filename=audio_file.filename if stored_audio is not None and audio_file else None,
+            audio_content_type=(
+                audio_file.content_type if stored_audio is not None and audio_file else None
+            ),
+            transcript=normalized_text or None,
+        )
+        try:
+            await self._get_audio_storage().save_record(record)
+        except AudioStorageError:
+            raise
+        except Exception as exc:
+            raise AudioStorageError("memory record could not be stored") from exc
+        return record
+
+    async def _update_record(self, record: MemoryRecord) -> None:
+        """Best effort: the memory is already safe in the record written first."""
+        try:
+            await self._get_audio_storage().save_record(record)
+        except Exception:
+            logger.exception(
+                "memory_record_update_failed input_id=%s status=%s",
+                record.input_id,
+                record.status,
+            )
 
     async def _store_audio_if_needed(
         self,
@@ -168,15 +242,6 @@ class IngestionService:
             raise
         except Exception as exc:
             raise AudioStorageError("audio storage request failed") from exc
-
-    async def _cleanup_stored_audio(self, stored_audio: StoredAudio | None) -> None:
-        if stored_audio is None or not self._settings.audio_storage_enabled:
-            return
-
-        try:
-            await self._get_audio_storage().delete_audio(stored_audio)
-        except Exception:
-            return
 
     async def _resolve_transcript(
         self,
@@ -277,3 +342,8 @@ class IngestionService:
         result = close()
         if inspect.isawaitable(result):
             await result
+
+
+def _describe_failure(exc: BaseException) -> str:
+    """Which stage failed and why, for the record (operators read it; users never do)."""
+    return f"{type(exc).__name__}: {exc}"[:500]

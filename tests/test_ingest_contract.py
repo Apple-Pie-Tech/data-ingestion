@@ -144,8 +144,8 @@ class FailingAudioStorage:
     ) -> object:
         raise AudioStorageError("blob upload failed")
 
-    async def delete_audio(self, stored_audio: object) -> None:
-        raise AssertionError("delete_audio should not be called when upload fails")
+    async def save_record(self, record: object) -> None:
+        raise AssertionError("no record is written when the upload itself fails")
 
 
 def _multipart_fields(
@@ -385,8 +385,8 @@ def test_audio_ingest_returns_audio_url_when_storage_is_enabled() -> None:
                 )
             )
 
-        async def delete_audio(self, stored_audio: object) -> None:
-            raise AssertionError("delete_audio should not be called on successful ingest")
+        async def save_record(self, record: object) -> None:
+            return None
 
     service = IngestionService(
         Settings(audio_storage_enabled=True),
