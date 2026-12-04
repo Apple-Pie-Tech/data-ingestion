@@ -57,3 +57,23 @@ class SupabaseUserDirectory:
         raise UserDirectoryError(
             f"Supabase admin API answered {response.status_code} for the user lookup"
         )
+
+    def delete(self, user_id: str) -> bool:
+        """Delete the account (``delete-user --delete-account``); False if already gone.
+
+        One Supabase project serves both stacks, so this removes the sign-in
+        for dev and prod at once.
+        """
+        try:
+            response = self._client.delete(
+                f"{self._base}/auth/v1/admin/users/{user_id}", headers=self._headers
+            )
+        except httpx.HTTPError as exc:
+            raise UserDirectoryError(f"Supabase admin API unreachable: {exc}") from exc
+        if response.status_code in (200, 204):
+            return True
+        if response.status_code == 404:
+            return False
+        raise UserDirectoryError(
+            f"Supabase admin API answered {response.status_code} for the user delete"
+        )
