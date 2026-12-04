@@ -256,6 +256,41 @@ queues one topic run. `--rebuild-map` is for a clustering failure: a topic run
 reads the user's whole index, so once story-labeling-api is fixed it rebuilds
 the map without touching any memory.
 
+## Deleting a user's data
+
+`delete-user` answers a tester's deletion request. It is a dry run unless given
+`--yes`, needs an explicit `--stack`, and refuses prod without `--allow-prod`:
+
+```bash
+uv run --frozen delete-user --stack dev --user <uuid>          # lists what it would delete, with counts
+uv run --frozen delete-user --stack dev --user <uuid> --yes    # deletes it
+uv run --frozen delete-user --stack prod --allow-prod --user <uuid> --yes
+SUPABASE_SECRET_KEY=... uv run --frozen delete-user --stack prod --allow-prod --user <uuid> --yes --delete-account
+```
+
+In the chosen stack it deletes the user's vector index (`user-<hash>`: chunks,
+topic centres, PDF imports), every version and delete marker under
+`audio/<user_id>/` in the versioned audio bucket (recordings and their
+`record.json`), and their podcast rows in DynamoDB with each podcast's files in the
+podcasts bucket. `--delete-account` also deletes the Supabase account; one Supabase
+project serves both stacks, so run it last, after both stacks are clean. A re-run
+finds nothing and changes nothing; a failed store is reported, the others still
+run, and the exit code is 1. The Supabase account is the exception: when any store
+before it failed, it is reported as skipped and kept, so a re-run can finish.
+
+Every `--yes` run appends one JSON line to
+`$XDG_STATE_HOME/applepie/delete-user.jsonl` (`~/.local/state/applepie/delete-user.jsonl`
+when `XDG_STATE_HOME` is unset) and prints the path: the operator (STS caller
+ARN), stack, user id, UTC timestamp, and each store's found, deleted, error and
+skipped values. That file is the record that a deletion request was carried out,
+so keep it. Dry runs write nothing. If the file cannot be written, the record is
+printed to stderr instead and the exit code is 1.
+
+It runs with the operator's own AWS credentials, not a service or import role:
+none of those may delete audio, an index or a podcast row. The summary lists what
+it does not touch: queue messages and CloudWatch logs (they expire), a RevenueCat
+customer record, and copies on the tester's device.
+
 ## Admin PDF import
 
 `import-pdf` puts a PDF's text into an existing user's private data and queues one

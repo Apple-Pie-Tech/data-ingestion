@@ -41,6 +41,7 @@ _import_ledger = import_module("app.cli.import_ledger")
 _labeling_queue = import_module("app.labeling_queue")
 _schemas = import_module("app.schemas")
 _semantic_chunking = import_module("app.semantic_chunking")
+_stacks = import_module("app.cli.stacks")
 _supabase_users = import_module("app.cli.supabase_users")
 _user_index = import_module("app.user_index")
 _vector_store = import_module("app.vector_store")
@@ -180,10 +181,9 @@ def extract_pdf_text(path: Path) -> str:
 
 # ------------------------------------------------------------------ the command
 
-REGION = "us-east-1"
-# One Supabase project serves both stacks (environments/*.tfvars).
-SUPABASE_URL = "https://beyeaonteiydmxeaykfq.supabase.co"
-STACKS = ("dev", "prod")
+REGION = _stacks.REGION
+SUPABASE_URL = _stacks.SUPABASE_URL
+STACKS = _stacks.STACKS
 # Bedrock throttles a whole book's embedding calls; adaptive mode backs off
 # client-side as well as retrying.
 RETRY_CONFIG = {"retries": {"mode": "adaptive", "max_attempts": 10}}
