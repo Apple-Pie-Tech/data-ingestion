@@ -278,6 +278,14 @@ finds nothing and changes nothing; a failed store is reported, the others still
 run, and the exit code is 1. The Supabase account is the exception: when any store
 before it failed, it is reported as skipped and kept, so a re-run can finish.
 
+Every `--yes` run appends one JSON line to
+`$XDG_STATE_HOME/applepie/delete-user.jsonl` (`~/.local/state/applepie/delete-user.jsonl`
+when `XDG_STATE_HOME` is unset) and prints the path: the operator (STS caller
+ARN), stack, user id, UTC timestamp, and each store's found, deleted, error and
+skipped values. That file is the record that a deletion request was carried out,
+so keep it. Dry runs write nothing. If the file cannot be written, the record is
+printed to stderr instead and the exit code is 1.
+
 It runs with the operator's own AWS credentials, not a service or import role:
 none of those may delete audio, an index or a podcast row. The summary lists what
 it does not touch: queue messages and CloudWatch logs (they expire), a RevenueCat

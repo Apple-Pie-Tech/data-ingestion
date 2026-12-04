@@ -23,6 +23,11 @@ What it deletes, in the stack's resources (names as infrastructure/aws builds th
   Supabase project serves both stacks, so this is opt-in: run it once, after
   the stacks' data is gone. Needs ``SUPABASE_SECRET_KEY``.
 
+Every ``--yes`` run appends one JSON line to
+``$XDG_STATE_HOME/applepie/delete-user.jsonl`` (``~/.local/state/...`` when
+unset): who ran it (the STS caller ARN), the stack, the user id, when, and each
+store's result. Dry runs write nothing.
+
 All of it runs with the operator's own AWS credentials. Neither the ingest role
 nor the import role can delete audio (infrastructure commit "version the audio
 bucket and drop ingest's delete permission"), and no service role can delete an
@@ -32,12 +37,15 @@ index or a podcast row.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib import import_module
+from pathlib import Path
 from typing import Any, Protocol
 
 _stacks = import_module("app.cli.stacks")
@@ -358,6 +366,42 @@ def summary(results: list[StoreResult], *, stack: str, user_id: str, confirm: bo
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------ the audit record
+
+
+def audit_log_path() -> Path:
+    """Where confirmed runs are recorded: the operator's XDG state directory."""
+    state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(state_home) / "applepie" / "delete-user.jsonl"
+
+
+def audit_record(
+    results: list[StoreResult], *, operator: str, stack: str, user_id: str
+) -> dict[str, Any]:
+    return {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "operator": operator,
+        "stack": stack,
+        "user_id": user_id,
+        "stores": [
+            {
+                "store": result.label,
+                "found": result.found.count if result.found else None,
+                "deleted": result.deleted,
+                "error": result.error,
+                "skipped": result.skipped,
+            }
+            for result in results
+        ],
+    }
+
+
+def append_audit_record(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(record) + "\n")
+
+
 # ------------------------------------------------------------------ the command
 
 
@@ -433,7 +477,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"operator: {operator}")
     results = run(args.user, stores, confirm=args.yes)
     print(summary(results, stack=args.stack, user_id=args.user, confirm=args.yes))
-    return 1 if any(r.error for r in results) else 0
+    exit_code = 1 if any(r.error for r in results) else 0
+    if args.yes:
+        path = audit_log_path()
+        record = audit_record(results, operator=operator, stack=args.stack, user_id=args.user)
+        try:
+            append_audit_record(path, record)
+        except OSError as exc:
+            print(
+                f"delete-user: could not write the audit record to {path}: {exc}", file=sys.stderr
+            )
+            print(f"delete-user: record it by hand: {json.dumps(record)}", file=sys.stderr)
+            return 1
+        print(f"audit: recorded in {path}")
+    return exit_code
 
 
 if __name__ == "__main__":

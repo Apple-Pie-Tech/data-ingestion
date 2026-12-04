@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import io
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,6 +14,14 @@ USER = "3f1c2a9e-6b7d-4e1a-9c2f-0d5e8b7a6c41"
 OTHER = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
 POD_1 = "11111111-1111-4111-8111-111111111111"
 POD_2 = "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.fixture(autouse=True)
+def _audit_log_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Confirmed runs append an audit record; never to the developer's real state dir."""
+    state = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    return state / "applepie" / "delete-user.jsonl"
 
 
 class AwsError(Exception):
@@ -420,3 +430,69 @@ def test_stack_names_follow_terraform() -> None:
     assert names.audio_bucket == "applepie-dev-audio-123"
     assert names.podcast_bucket == "applepie-dev-podcasts-123"
     assert names.podcast_table == "applepie-dev-podcasts"
+
+
+# ------------------------------------------------------------------ the audit record
+
+
+def test_the_audit_log_lives_in_the_xdg_state_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", "/state")
+    assert delete_user.audit_log_path() == Path("/state/applepie/delete-user.jsonl")
+
+    monkeypatch.delenv("XDG_STATE_HOME")
+    monkeypatch.setenv("HOME", "/home/op")
+    assert delete_user.audit_log_path() == Path("/home/op/.local/state/applepie/delete-user.jsonl")
+
+
+def test_a_confirmed_run_appends_one_audit_record_per_run(
+    monkeypatch: pytest.MonkeyPatch, _audit_log_in_tmp: Path
+) -> None:
+    operator = "arn:aws:iam::123:user/operator"
+    stores = [FakeStore("vector index", 3), FakeStore("audio", 1, fail=True)]
+    monkeypatch.setattr(delete_user, "build_stores", lambda args: (operator, stores))
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdout", out)
+
+    assert delete_user.main(["--user", USER, "--stack", "dev", "--yes"]) == 1
+    assert delete_user.main(["--user", USER, "--stack", "dev", "--yes"]) == 1
+
+    lines = _audit_log_in_tmp.read_text().splitlines()
+    assert len(lines) == 2
+    record = json.loads(lines[0])
+    assert record["operator"] == operator
+    assert record["stack"] == "dev"
+    assert record["user_id"] == USER
+    assert record["timestamp"].endswith("+00:00")
+    assert record["stores"] == [
+        {"store": "vector index", "found": 3, "deleted": 3, "error": None, "skipped": None},
+        {
+            "store": "audio",
+            "found": 1,
+            "deleted": None,
+            "error": "RuntimeError: boom",
+            "skipped": None,
+        },
+    ]
+    assert str(_audit_log_in_tmp) in out.getvalue()
+
+
+def test_a_dry_run_writes_no_audit_record(
+    monkeypatch: pytest.MonkeyPatch, _audit_log_in_tmp: Path
+) -> None:
+    monkeypatch.setattr(delete_user, "build_stores", lambda args: ("op", [FakeStore("a", 1)]))
+    monkeypatch.setattr("sys.stdout", io.StringIO())
+
+    assert delete_user.main(["--user", USER, "--stack", "dev"]) == 0
+    assert not _audit_log_in_tmp.exists()
+
+
+def test_a_failed_audit_write_is_reported_and_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    monkeypatch.setenv("XDG_STATE_HOME", str(blocker))
+    monkeypatch.setattr(delete_user, "build_stores", lambda args: ("op", [FakeStore("a", 1)]))
+
+    assert delete_user.main(["--user", USER, "--stack", "dev", "--yes"]) == 1
+    assert "audit" in capsys.readouterr().err
