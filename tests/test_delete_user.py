@@ -322,6 +322,45 @@ def test_a_confirmed_run_deletes_and_a_failure_does_not_stop_the_rest() -> None:
     assert results[2].deleted == 0
 
 
+def test_the_account_is_skipped_when_an_earlier_store_failed() -> None:
+    directory = FakeDirectory({USER})
+    stores = [
+        FakeStore("a", 3, fail=True),
+        FakeStore("b", 2),
+        delete_user.SupabaseAccount(directory),
+    ]
+
+    results = delete_user.run(USER, stores, confirm=True)
+
+    assert directory.users == {USER}, "the account must outlive data that is still there"
+    account = results[2]
+    assert account.deleted is None
+    assert account.error is None
+    assert account.skipped and "a" in account.skipped
+    assert account.found is not None and account.found.count == 1
+
+
+def test_the_account_is_deleted_when_every_earlier_store_succeeded() -> None:
+    directory = FakeDirectory({USER})
+    stores = [FakeStore("a", 3), delete_user.SupabaseAccount(directory)]
+
+    results = delete_user.run(USER, stores, confirm=True)
+
+    assert directory.users == set()
+    assert results[1].deleted == 1
+    assert results[1].skipped is None
+
+
+def test_the_summary_reports_a_skipped_account() -> None:
+    stores = [FakeStore("audio", 1, fail=True), delete_user.SupabaseAccount(FakeDirectory({USER}))]
+    results = delete_user.run(USER, stores, confirm=True)
+
+    text = delete_user.summary(results, stack="dev", user_id=USER, confirm=True)
+
+    assert "SKIPPED" in text
+    assert "supabase account" in text
+
+
 def test_the_summary_says_dry_run_and_names_what_is_left() -> None:
     results = delete_user.run(USER, [FakeStore("vector index", 3)], confirm=False)
 

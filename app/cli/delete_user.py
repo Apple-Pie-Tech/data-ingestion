@@ -89,6 +89,7 @@ class StoreResult:
     found: Found | None
     deleted: int | None
     error: str | None = None
+    skipped: str | None = None
 
 
 # ------------------------------------------------------------------ the stores
@@ -221,6 +222,9 @@ class SupabaseAccount:
     """The Supabase Auth user (email and name from Google). Shared by both stacks."""
 
     label = "supabase account"
+    # Deleted only once every store before it succeeded: without the account,
+    # nobody can sign in to see, or ask again about, the data still left.
+    only_after_others = True
 
     def __init__(self, directory: Any) -> None:
         self._directory = directory
@@ -303,13 +307,19 @@ def run(user_id: str, stores: Sequence[Store], *, confirm: bool) -> list[StoreRe
     """Survey each store and, when confirmed, delete what it holds.
 
     One store failing does not stop the others; the summary reports it and a
-    re-run picks up what is left.
+    re-run picks up what is left. A store marked ``only_after_others`` (the
+    Supabase account) is surveyed but not deleted when an earlier store failed.
     """
     results: list[StoreResult] = []
     for store in stores:
         found: Found | None = None
         try:
             found = store.find(user_id)
+            failed = [r.label for r in results if r.error]
+            if confirm and failed and getattr(store, "only_after_others", False):
+                skipped = f"not deleted because {', '.join(failed)} failed"
+                results.append(StoreResult(store.label, found, None, skipped=skipped))
+                continue
             deleted = None
             if confirm:
                 deleted = store.delete(user_id) if found.count else 0
@@ -330,6 +340,8 @@ def summary(results: list[StoreResult], *, stack: str, user_id: str, confirm: bo
         held = f"{found.count:5d} {found.detail}" if found else "    ? (not read)"
         if result.error:
             outcome = f"FAILED  {result.error}"
+        elif result.skipped:
+            outcome = f"SKIPPED {result.skipped}"
         elif result.deleted is None:
             outcome = "would delete" if found and found.count else "nothing"
         else:

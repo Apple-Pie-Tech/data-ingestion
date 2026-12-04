@@ -275,7 +275,8 @@ topic centres, PDF imports), every version and delete marker under
 podcasts bucket. `--delete-account` also deletes the Supabase account; one Supabase
 project serves both stacks, so run it last, after both stacks are clean. A re-run
 finds nothing and changes nothing; a failed store is reported, the others still
-run, and the exit code is 1.
+run, and the exit code is 1. The Supabase account is the exception: when any store
+before it failed, it is reported as skipped and kept, so a re-run can finish.
 
 It runs with the operator's own AWS credentials, not a service or import role:
 none of those may delete audio, an index or a podcast row. The summary lists what
