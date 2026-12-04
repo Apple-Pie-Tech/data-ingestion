@@ -40,13 +40,13 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Protocol
 
+_stacks = import_module("app.cli.stacks")
 _supabase_users = import_module("app.cli.supabase_users")
 _user_index = import_module("app.user_index")
 
-REGION = "us-east-1"
-STACKS = ("dev", "prod")
-# One Supabase project serves both stacks (environments/*.tfvars).
-SUPABASE_URL = "https://beyeaonteiydmxeaykfq.supabase.co"
+REGION = _stacks.REGION
+STACKS = _stacks.STACKS
+SUPABASE_URL = _stacks.SUPABASE_URL
 MAX_KEYS_PER_DELETE_OBJECTS = 1000
 LIST_VECTORS_PAGE = 1000
 
