@@ -430,6 +430,42 @@ def test_stack_names_follow_terraform() -> None:
     assert names.audio_bucket == "applepie-dev-audio-123"
     assert names.podcast_bucket == "applepie-dev-podcasts-123"
     assert names.podcast_table == "applepie-dev-podcasts"
+    assert names.usage_table == "applepie-dev-usage"
+
+
+# ------------------------------------------------------------------ usage records
+
+
+class FakeUsageTable:
+    """The usage table: (user_id, record) keys; queries in pages of one."""
+
+    def __init__(self, keys: list[tuple[str, str]]) -> None:
+        self.keys = list(keys)
+
+    def query(self, **kwargs: Any) -> dict[str, Any]:
+        wanted = kwargs["ExpressionAttributeValues"][":u"]
+        matching = [record for user, record in self.keys if user == wanted]
+        start = int((kwargs.get("ExclusiveStartKey") or {}).get("n", 0))
+        page: dict[str, Any] = {"Items": [{"record": r} for r in matching[start : start + 1]]}
+        if start + 1 < len(matching):
+            page["LastEvaluatedKey"] = {"n": start + 1}
+        return page
+
+    def delete_item(self, **kwargs: Any) -> dict[str, Any]:
+        self.keys.remove((kwargs["Key"]["user_id"], kwargs["Key"]["record"]))
+        return {}
+
+
+def test_usage_records_of_only_that_user_are_deleted() -> None:
+    table = FakeUsageTable(
+        [(USER, "day#2026-12-17"), (USER, "month#2026-12"), (USER, "tier"), (OTHER, "tier")]
+    )
+    store = delete_user.UsageRecords(table)
+
+    assert store.find(USER).count == 3
+    assert store.delete(USER) == 3
+    assert table.keys == [(OTHER, "tier")]
+    assert store.delete(USER) == 0
 
 
 # ------------------------------------------------------------------ the audit record

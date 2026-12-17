@@ -271,8 +271,8 @@ SUPABASE_SECRET_KEY=... uv run --frozen delete-user --stack prod --allow-prod --
 In the chosen stack it deletes the user's vector index (`user-<hash>`: chunks,
 topic centres, PDF imports), every version and delete marker under
 `audio/<user_id>/` in the versioned audio bucket (recordings and their
-`record.json`), and their podcast rows in DynamoDB with each podcast's files in the
-podcasts bucket. `--delete-account` also deletes the Supabase account; one Supabase
+`record.json`), their podcast rows in DynamoDB with each podcast's files in the
+podcasts bucket, and their quota counters and tier in the usage table. `--delete-account` also deletes the Supabase account; one Supabase
 project serves both stacks, so run it last, after both stacks are clean. A re-run
 finds nothing and changes nothing; a failed store is reported, the others still
 run, and the exit code is 1. The Supabase account is the exception: when any store

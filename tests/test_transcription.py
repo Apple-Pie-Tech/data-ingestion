@@ -449,3 +449,56 @@ async def test_gradium_transcriber_gives_up_after_a_second_empty_stream() -> Non
         await transcriber.aclose()
 
     assert len(calls) == 2
+
+
+# ------------------------------------------------------------------ length
+
+
+@pytest.mark.parametrize(
+    ("container", "codec", "content_type"),
+    [
+        ("webm", "libopus", "audio/webm;codecs=opus"),
+        ("ipod", "aac", "audio/mp4"),
+        ("ogg", "libopus", "audio/ogg"),
+        ("wav", "pcm_s16le", "audio/wav"),
+    ],
+)
+def test_an_upload_is_measured_from_its_packets(
+    container: str, codec: str, content_type: str
+) -> None:
+    audio = build_encoded_audio(container=container, codec=codec, sample_rate=48_000, seconds=4.5)
+
+    assert _transcription.measure_audio_seconds(audio, content_type=content_type) == 5
+
+
+def test_raw_pcm_is_measured_by_size() -> None:
+    seconds = _transcription.measure_audio_seconds(b"\x00" * 64_000, content_type="audio/pcm")
+
+    assert seconds == 2
+
+
+def test_an_unreadable_upload_is_charged_by_size() -> None:
+    seconds = _transcription.measure_audio_seconds(b"junk" * 1_000, content_type="audio/webm")
+
+    assert seconds == 2
+
+
+@pytest.mark.asyncio
+async def test_decoding_stops_at_the_maximum_length() -> None:
+    """The second check: timestamps can claim a short file, samples cannot."""
+    audio = build_encoded_audio(container="webm", codec="libopus", sample_rate=48_000, seconds=3.0)
+    settings = make_settings().model_copy(update={"max_audio_seconds": 2})
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(
+        base_url="https://gradium.example", transport=httpx.MockTransport(handler)
+    )
+    transcriber = GradiumTranscriber(settings, client=client)
+    with pytest.raises(TranscriptionError, match="longer than 2 seconds"):
+        await transcriber.transcribe(audio, content_type="audio/webm")
+
+    assert calls == []

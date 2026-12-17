@@ -3,6 +3,7 @@ from __future__ import annotations
 from io import BytesIO
 import json
 import logging
+import math
 import mimetypes
 import wave
 from dataclasses import dataclass
@@ -69,6 +70,7 @@ class _GradiumRequestConfig:
     model: str | None
     language: str
     timeout_seconds: float
+    max_audio_seconds: int
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,7 @@ class GradiumTranscriber:
             model=settings.gradium_transcription_model,
             language=settings.gradium_language,
             timeout_seconds=float(settings.gradium_timeout_seconds),
+            max_audio_seconds=settings.max_audio_seconds,
         )
         self._client = client or httpx.AsyncClient(
             base_url=self._config.base_url,
@@ -122,6 +125,7 @@ class GradiumTranscriber:
             audio_bytes,
             filename=filename,
             content_type=content_type,
+            max_seconds=self._config.max_audio_seconds,
         )
         params: dict[str, str] = {"json_config": json.dumps({"language": self._config.language})}
         if self._config.model:
@@ -231,11 +235,48 @@ def _normalize_transcription_path(path: str) -> str:
     return path.strip() or "/post/speech/asr"
 
 
+# 16 kHz mono s16le.
+_PCM_BYTES_PER_SECOND = 32_000
+# 16 kbps, half the app's recording bitrate: what a file that cannot be measured
+# is assumed to be, so it is charged for more audio than it likely holds.
+_UNMEASURED_BYTES_PER_SECOND = 2_000
+
+
+def measure_audio_seconds(audio_bytes: bytes, *, content_type: str | None) -> int:
+    """How long an upload is, rounded up, from its packets and never the client's word.
+
+    Reads packet timestamps without decoding, so it is cheap. Browser WebM has
+    no duration in its header, which is why the header is not asked. A file
+    that cannot be read is charged by size; transcription will then reject it.
+    """
+    if (content_type or "").split(";", 1)[0].strip().lower() == "audio/pcm":
+        return max(1, math.ceil(len(audio_bytes) / _PCM_BYTES_PER_SECOND))
+
+    import av  # PyAV bundles FFmpeg; imported here to keep it off the Lambda init path.
+
+    start: float | None = None
+    end = 0.0
+    try:
+        with av.open(BytesIO(audio_bytes)) as container:
+            for packet in container.demux(audio=0) if container.streams.audio else ():
+                if packet.pts is None or packet.time_base is None:
+                    continue
+                packet_start = float(packet.pts * packet.time_base)
+                start = packet_start if start is None else min(start, packet_start)
+                end = max(end, packet_start + float((packet.duration or 0) * packet.time_base))
+    except av.FFmpegError:
+        start = None
+    if start is None or end <= start:
+        return max(1, math.ceil(len(audio_bytes) / _UNMEASURED_BYTES_PER_SECOND))
+    return max(1, math.ceil(end - start))
+
+
 def _prepare_audio_request(
     audio_bytes: bytes,
     *,
     filename: str | None,
     content_type: str | None,
+    max_seconds: int,
 ) -> _PreparedAudioRequest:
     resolved_content_type = _resolve_audio_content_type(
         filename=filename,
@@ -252,7 +293,7 @@ def _prepare_audio_request(
         # Gradium reads only WAV, PCM and Ogg. Browsers record WebM/Opus and phones
         # M4A/AAC, so everything else is decoded to the PCM Gradium takes for WAV.
         return _PreparedAudioRequest(
-            body=_decode_to_pcm_16000(audio_bytes),
+            body=_decode_to_pcm_16000(audio_bytes, max_seconds=max_seconds),
             content_type="audio/pcm",
             input_format="pcm_16000",
         )
@@ -279,8 +320,12 @@ def _is_gradium_native_content_type(content_type: str) -> bool:
     return content_type.split(";", 1)[0].strip().lower() in _GRADIUM_NATIVE_CONTENT_TYPES
 
 
-def _decode_to_pcm_16000(audio_bytes: bytes) -> bytes:
-    """Decode any container and codec FFmpeg knows into 16 kHz mono s16le PCM."""
+def _decode_to_pcm_16000(audio_bytes: bytes, *, max_seconds: int) -> bytes:
+    """Decode any container and codec FFmpeg knows into 16 kHz mono s16le PCM.
+
+    Stops past `max_seconds`: timestamps can lie about the length (see
+    measure_audio_seconds), decoded samples cannot.
+    """
     import av  # PyAV bundles FFmpeg; imported here to keep it off the Lambda init path.
 
     pcm = bytearray()
@@ -292,6 +337,10 @@ def _decode_to_pcm_16000(audio_bytes: bytes) -> bytes:
             for frame in container.decode(container.streams.audio[0]):
                 for resampled in resampler.resample(frame):
                     pcm += resampled.to_ndarray().tobytes()
+                if len(pcm) > max_seconds * _PCM_BYTES_PER_SECOND:
+                    raise TranscriptionError(
+                        f"the recording is longer than {max_seconds} seconds"
+                    )
             for resampled in resampler.resample(None):
                 pcm += resampled.to_ndarray().tobytes()
     except av.FFmpegError as exc:

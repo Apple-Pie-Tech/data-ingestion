@@ -19,6 +19,7 @@ What it deletes, in the stack's resources (names as infrastructure/aws builds th
   bucket is versioned, so a plain delete would only hide them for 30 days;
 - their podcast rows in the podcasts table and each podcast's files
   (``<podcast_id>/...``) in the podcasts bucket (data-provision-api);
+- their quota counters and tier in the usage table (app/usage_quota.py);
 - with ``--delete-account``, their Supabase Auth user (email, name). One
   Supabase project serves both stacks, so this is opt-in: run it once, after
   the stacks' data is gone. Needs ``SUPABASE_SECRET_KEY``.
@@ -226,6 +227,44 @@ class Podcasts:
                 return rows
 
 
+class UsageRecords:
+    """The user's quota counters and tier (ADR-0014). Deleting them resets both."""
+
+    label = "usage records"
+
+    def __init__(self, table: Any) -> None:
+        self._table = table
+
+    def find(self, user_id: str) -> Found:
+        records = self._records(user_id)
+        return Found(len(records), "quota counters and tier")
+
+    def delete(self, user_id: str) -> int:
+        records = self._records(user_id)
+        for record in records:
+            self._table.delete_item(Key={"user_id": user_id, "record": record})
+        return len(records)
+
+    def _records(self, user_id: str) -> list[str]:
+        _user_index.require_uuid(user_id)
+        records: list[str] = []
+        start: dict[str, Any] | None = None
+        while True:
+            request: dict[str, Any] = {
+                "KeyConditionExpression": "user_id = :u",
+                "ExpressionAttributeValues": {":u": user_id},
+                "ProjectionExpression": "#record",
+                "ExpressionAttributeNames": {"#record": "record"},
+            }
+            if start:
+                request["ExclusiveStartKey"] = start
+            page = self._table.query(**request)
+            records.extend(item["record"] for item in page.get("Items", []))
+            start = page.get("LastEvaluatedKey")
+            if not start:
+                return records
+
+
 class SupabaseAccount:
     """The Supabase Auth user (email and name from Google). Shared by both stacks."""
 
@@ -411,6 +450,7 @@ class ResourceNames:
     audio_bucket: str
     podcast_bucket: str
     podcast_table: str
+    usage_table: str
 
 
 def resource_names(stack: str, account: str) -> ResourceNames:
@@ -421,6 +461,7 @@ def resource_names(stack: str, account: str) -> ResourceNames:
         audio_bucket=f"{base}-audio-{account}",
         podcast_bucket=f"{base}-podcasts-{account}",
         podcast_table=f"{base}-podcasts",
+        usage_table=f"{base}-usage",
     )
 
 
@@ -431,10 +472,12 @@ def build_stores(args: argparse.Namespace) -> tuple[str, list[Store]]:
     identity = session.client("sts").get_caller_identity()
     names = resource_names(args.stack, identity["Account"])
     s3 = session.client("s3")
+    dynamodb = session.resource("dynamodb")
     stores: list[Store] = [
         VectorIndex(session.client("s3vectors"), names.vector_bucket),
         AudioObjects(s3, names.audio_bucket),
-        Podcasts(session.resource("dynamodb").Table(names.podcast_table), s3, names.podcast_bucket),
+        Podcasts(dynamodb.Table(names.podcast_table), s3, names.podcast_bucket),
+        UsageRecords(dynamodb.Table(names.usage_table)),
     ]
     if args.delete_account:
         directory = _supabase_users.SupabaseUserDirectory(

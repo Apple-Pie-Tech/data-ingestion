@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import secrets
@@ -28,6 +29,7 @@ _transcription = import_module("app.transcription")
 _vector_store = import_module("app.vector_store")
 _supabase_jwt = import_module("app.supabase_jwt")
 _user_index = import_module("app.user_index")
+_usage_quota = import_module("app.usage_quota")
 
 Settings = _config.Settings
 get_settings = _config.get_settings
@@ -48,6 +50,11 @@ SupabaseJwtError = _supabase_jwt.SupabaseJwtError
 SupabaseJwtUnavailableError = _supabase_jwt.SupabaseJwtUnavailableError
 SupabaseJwtVerifier = _supabase_jwt.SupabaseJwtVerifier
 require_uuid = _user_index.require_uuid
+measure_audio_seconds = _transcription.measure_audio_seconds
+QuotaExceededError = _usage_quota.QuotaExceededError
+QuotaUnavailableError = _usage_quota.QuotaUnavailableError
+UsageQuota = _usage_quota.UsageQuota
+parse_tiers = _usage_quota.parse_tiers
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +89,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning(
             "INGEST_API_KEY is not set; /ingest accepts unauthenticated requests"
         )
+
+    if not resolved_settings.usage_table:
+        logger.warning("USAGE_TABLE is not set; /ingest applies no per-user quota")
 
     if not _configured_supabase_url(resolved_settings):
         # With SUPABASE_URL unset the x-api-key above would be the only gate,
@@ -245,6 +255,21 @@ def _cached_topic_run_queue(queue_url: str, region: str) -> TopicRunQueue:
     return SqsTopicRunQueue(queue_url, region=region)
 
 
+def get_usage_quota(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> UsageQuota | None:
+    """None when USAGE_TABLE is unset (local runs): nothing is metered."""
+    if not settings.usage_table:
+        return None
+    return _cached_usage_quota(settings.usage_table, settings.usage_tiers, settings.aws_region)
+
+
+@lru_cache(maxsize=1)
+def _cached_usage_quota(table: str, tiers: str, region: str) -> UsageQuota:
+    client = import_module("boto3").client("dynamodb", region_name=region)
+    return UsageQuota(table=table, tiers=parse_tiers(tiers), client=client)
+
+
 async def parse_ingest_request(
     metadata: Annotated[str, Form()],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -258,6 +283,8 @@ async def parse_ingest_request(
 
     normalized_text = text.strip() if text else ""
     if normalized_text:
+        if len(normalized_text) > settings.max_text_chars:
+            raise HTTPException(status_code=400, detail="text exceeds maximum length")
         return IngestRequest(
             metadata=metadata_model,
             text=normalized_text,
@@ -300,6 +327,8 @@ async def ingest(
     request: Annotated[IngestRequest, Depends(parse_ingest_request)],
     service: Annotated[IngestionService, Depends(get_ingestion_service)],
     topic_run_queue: Annotated[TopicRunQueue | None, Depends(get_topic_run_queue)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    quota: Annotated[UsageQuota | None, Depends(get_usage_quota)],
     # Declared again as a parameter to read the claims. FastAPI caches a
     # dependency by callable within a request, so it still runs exactly once.
     identity: Annotated[SupabaseIdentity | None, Depends(get_supabase_identity)] = None,
@@ -319,6 +348,9 @@ async def ingest(
         require_uuid(request.metadata.user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="user_id must be a UUID") from exc
+
+    # Before anything is stored or sent to a paid API.
+    await _charge_quota(quota, request, settings)
 
     try:
         result = await service.ingest(
@@ -352,6 +384,32 @@ async def ingest(
 
     await _enqueue_topic_run(topic_run_queue, request.metadata)
     return result
+
+
+async def _charge_quota(
+    quota: UsageQuota | None, request: IngestRequest, settings: Settings
+) -> None:
+    """Refuse an over-long recording, then count this attempt (ADR-0014)."""
+    amounts = {"memories": 1}
+    if request.audio_bytes is not None:
+        seconds = await asyncio.to_thread(
+            measure_audio_seconds, request.audio_bytes, content_type=request.audio_content_type
+        )
+        if seconds > settings.max_audio_seconds:
+            raise HTTPException(status_code=400, detail="audio exceeds maximum size")
+        amounts["audio_seconds"] = seconds
+    if quota is None:
+        return
+
+    user_id = request.metadata.user_id
+    try:
+        await asyncio.to_thread(quota.consume, user_id, amounts)
+    except QuotaExceededError as exc:
+        logger.warning("refused /ingest for user %s: %s", user_id, exc.code)
+        raise HTTPException(status_code=429, detail=exc.code) from exc
+    except QuotaUnavailableError as exc:
+        logger.exception("could not check the usage quota")
+        raise HTTPException(status_code=503, detail="quota_unavailable") from exc
 
 
 def _build_audio_file(request: IngestRequest) -> AudioFile | None:

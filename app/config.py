@@ -1,7 +1,9 @@
 from functools import lru_cache
 
 from app.secrets import resolve_secret_fields
+from app.usage_quota import parse_tiers
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +42,18 @@ class Settings(BaseSettings):
     supabase_jwt_secret_arn: str | None = None
     supabase_jwks_cache_seconds: int = 600
     max_audio_bytes: int = 25_000_000
+    # The byte cap alone allows over an hour of low-bitrate speech. The app stops
+    # at 12 minutes, and Gradium drops what follows about 13 (applepie-ui
+    # recording-limits.ts), so longer audio would cost money and lose text.
+    max_audio_seconds: int = 900
+    # About twice what 12 minutes of speech transcribes to.
+    max_text_chars: int = 20_000
+
+    # Per-user quotas (app/usage_quota.py, ADR-0014). Terraform sets both. With
+    # USAGE_TABLE unset nothing is metered, as in a local run, and create_app
+    # warns. With it set, USAGE_TIERS must parse or the service does not start.
+    usage_table: str | None = None
+    usage_tiers: str = ""
     request_timeout_seconds: int = 60
     audio_storage_enabled: bool = False
     # Bucket created by Terraform; the service only ever writes into it. Audio
@@ -83,6 +97,12 @@ class Settings(BaseSettings):
     gradium_transcription_path: str = "/post/speech/asr"
     gradium_language: str = "en"
     gradium_timeout_seconds: int = 60
+
+    @model_validator(mode="after")
+    def _validate_usage_tiers(self) -> "Settings":
+        if self.usage_table:
+            parse_tiers(self.usage_tiers)
+        return self
 
 
 # Target field -> the setting holding the ARN to resolve it from.
