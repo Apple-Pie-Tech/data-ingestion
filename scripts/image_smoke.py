@@ -58,7 +58,7 @@ def main() -> None:
 
     from app.transcription import _decode_to_pcm_16000
 
-    pcm = _decode_to_pcm_16000(encoded_tone())
+    pcm = _decode_to_pcm_16000(encoded_tone(), max_seconds=900)
     if not 30_000 < len(pcm) < 34_000:
         raise SystemExit(
             f"decoding a 1 s WebM/Opus tone gave {len(pcm)} PCM bytes, expected about 32000"
