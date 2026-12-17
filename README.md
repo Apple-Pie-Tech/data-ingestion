@@ -98,7 +98,7 @@ async def transcribe_audio(audio_path: str) -> str:
 
 Open question resolved: **Is the provider Gradio or Gradium?** It is Gradium. Remove `gradio_client` from the plan and build a `GradiumTranscriber` adapter using `httpx`.
 
-Current implementation note: the service uses `GRADIUM_TRANSCRIPTION_PATH` exactly as configured (default `/post/speech/asr`, so it can be pointed at a local OpenAI-compatible endpoint), sends the audio bytes as the raw request body, uses the `x-api-key` header, and converts WAV uploads to mono `pcm_16000` when possible for Gradium compatibility.
+Current implementation note: the service uses `GRADIUM_TRANSCRIPTION_PATH` exactly as configured (default `/post/speech/asr`, so it can be pointed at a local OpenAI-compatible endpoint), sends the audio bytes as the raw request body, uses the `x-api-key` header, and decodes every upload except raw PCM to mono `pcm_16000`. What is sent is what the audio quota charges (`measure_audio_seconds`).
 
 ### 3. Proper semantic chunking with Chonkie
 

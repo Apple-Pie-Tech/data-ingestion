@@ -44,6 +44,7 @@ IngestResult = _schemas.IngestResult
 TopicRunQueue = _labeling_queue.TopicRunQueue
 SqsTopicRunQueue = _labeling_queue.SqsTopicRunQueue
 TranscriptionError = _transcription.TranscriptionError
+AudioTooLongError = _transcription.AudioTooLongError
 VectorStoreError = _vector_store.VectorStoreError
 SupabaseIdentity = _supabase_jwt.SupabaseIdentity
 SupabaseJwtError = _supabase_jwt.SupabaseJwtError
@@ -392,12 +393,16 @@ async def _charge_quota(
     """Refuse an over-long recording, then count this attempt (ADR-0014)."""
     amounts = {"memories": 1}
     if request.audio_bytes is not None:
-        seconds = await asyncio.to_thread(
-            measure_audio_seconds, request.audio_bytes, content_type=request.audio_content_type
-        )
-        if seconds > settings.max_audio_seconds:
-            raise HTTPException(status_code=400, detail="audio exceeds maximum size")
-        amounts["audio_seconds"] = seconds
+        try:
+            amounts["audio_seconds"] = await asyncio.to_thread(
+                measure_audio_seconds,
+                request.audio_bytes,
+                filename=request.audio_filename,
+                content_type=request.audio_content_type,
+                max_seconds=settings.max_audio_seconds,
+            )
+        except AudioTooLongError as exc:
+            raise HTTPException(status_code=400, detail="audio exceeds maximum size") from exc
     if quota is None:
         return
 
