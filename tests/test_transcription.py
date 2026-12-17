@@ -178,7 +178,7 @@ async def test_gradium_transcriber_raises_sanitized_error_for_non_2xx() -> None:
     try:
         with pytest.raises(TranscriptionError) as exc_info:
             await transcriber.transcribe(
-                b"fake-audio-bytes",
+                build_wav_bytes(sample_rate=16_000, sample_count=1_600),
                 filename="sample.wav",
                 content_type="audio/wav",
             )
@@ -209,7 +209,7 @@ async def test_gradium_transcriber_raises_for_missing_text() -> None:
     try:
         with pytest.raises(TranscriptionError, match="missing text"):
             await transcriber.transcribe(
-                b"fake-audio-bytes",
+                build_wav_bytes(sample_rate=16_000, sample_count=1_600),
                 filename="sample.wav",
                 content_type="audio/wav",
             )
@@ -235,7 +235,7 @@ async def test_gradium_transcriber_raises_for_stream_error_event() -> None:
     try:
         with pytest.raises(TranscriptionError, match="bad audio"):
             await transcriber.transcribe(
-                b"fake-audio-bytes",
+                build_wav_bytes(sample_rate=16_000, sample_count=1_600),
                 filename="sample.wav",
                 content_type="audio/wav",
             )
@@ -257,7 +257,7 @@ async def test_gradium_transcriber_raises_for_timeout() -> None:
     try:
         with pytest.raises(TranscriptionError, match="timed out"):
             await transcriber.transcribe(
-                b"fake-audio-bytes",
+                build_wav_bytes(sample_rate=16_000, sample_count=1_600),
                 filename="sample.wav",
                 content_type="audio/wav",
             )
@@ -372,6 +372,7 @@ async def _send_and_capture(audio: bytes, *, filename: str, content_type: str) -
     [
         ("webm", "libopus", "recording.webm", "audio/webm;codecs=opus"),
         ("ipod", "aac", "recording.m4a", "audio/mp4"),
+        ("ogg", "libopus", "recording.ogg", "audio/ogg"),
     ],
 )
 async def test_gradium_transcriber_decodes_recorded_audio_to_pcm_16000(
@@ -388,16 +389,6 @@ async def test_gradium_transcriber_decodes_recorded_audio_to_pcm_16000(
     assert isinstance(body, bytes)
     seconds = len(body) / 2 / 16_000
     assert 1.8 < seconds < 2.2
-
-
-@pytest.mark.asyncio
-async def test_gradium_transcriber_passes_ogg_through() -> None:
-    audio = build_encoded_audio(container="ogg", codec="libopus", sample_rate=48_000, seconds=1.0)
-
-    seen = await _send_and_capture(audio, filename="recording.ogg", content_type="audio/ogg")
-
-    assert seen["content_type"] == "audio/ogg"
-    assert seen["body"] == audio
 
 
 @pytest.mark.asyncio
@@ -449,3 +440,120 @@ async def test_gradium_transcriber_gives_up_after_a_second_empty_stream() -> Non
         await transcriber.aclose()
 
     assert len(calls) == 2
+
+
+# ------------------------------------------------------------------ length
+
+
+def measure(audio: bytes, content_type: str, max_seconds: int = 900) -> int:
+    return _transcription.measure_audio_seconds(
+        audio, content_type=content_type, max_seconds=max_seconds
+    )
+
+
+def with_false_timestamps(audio: bytes, *, container: str) -> bytes:
+    """The same packets, stamped as if they all played within a moment."""
+    av = import_module("av")
+    buffer = BytesIO()
+    with av.open(BytesIO(audio)) as source, av.open(buffer, mode="w", format=container) as output:
+        stream = output.add_stream_from_template(source.streams.audio[0])
+        for index, packet in enumerate(source.demux(audio=0)):
+            if packet.pts is None:
+                continue
+            packet.pts = packet.dts = index
+            packet.stream = stream
+            output.mux(packet)
+    return buffer.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_joined_ogg_files_are_charged_for_all_the_audio_sent() -> None:
+    """Each joined file restarts its timestamps at zero, so timestamps say 2 s."""
+    one = build_encoded_audio(container="ogg", codec="libopus", sample_rate=48_000, seconds=2.0)
+    joined = one * 5
+
+    charged = measure(joined, "audio/ogg")
+    seen = await _send_and_capture(joined, filename="r.ogg", content_type="audio/ogg")
+
+    body = seen["body"]
+    assert isinstance(body, bytes)
+    assert charged >= len(body) / 32_000
+    assert seen["content_type"] == "audio/pcm"
+
+
+@pytest.mark.asyncio
+async def test_false_timestamps_do_not_reduce_the_charge() -> None:
+    audio = with_false_timestamps(
+        build_encoded_audio(container="webm", codec="libopus", sample_rate=48_000, seconds=6.0),
+        container="webm",
+    )
+
+    charged = measure(audio, "audio/webm")
+    seen = await _send_and_capture(audio, filename="r.webm", content_type="audio/webm")
+
+    body = seen["body"]
+    assert isinstance(body, bytes)
+    assert charged >= len(body) / 32_000
+    assert charged >= 5
+
+
+def test_a_wav_claiming_a_tiny_sample_rate_is_too_long_not_huge() -> None:
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(10)
+        output.writeframes(b"\x00\x00" * 100_000)
+
+    with pytest.raises(_transcription.AudioTooLongError):
+        measure(buffer.getvalue(), "audio/wav")
+
+
+@pytest.mark.parametrize(
+    ("container", "codec", "content_type"),
+    [
+        ("webm", "libopus", "audio/webm;codecs=opus"),
+        ("ipod", "aac", "audio/mp4"),
+        ("ogg", "libopus", "audio/ogg"),
+        ("wav", "pcm_s16le", "audio/wav"),
+    ],
+)
+def test_an_upload_is_measured_from_its_decoded_audio(
+    container: str, codec: str, content_type: str
+) -> None:
+    audio = build_encoded_audio(container=container, codec=codec, sample_rate=48_000, seconds=4.5)
+
+    assert measure(audio, content_type) == 5
+
+
+def test_raw_pcm_is_measured_by_size() -> None:
+    seconds = measure(b"\x00" * 64_000, "audio/pcm")
+
+    assert seconds == 2
+
+
+@pytest.mark.parametrize("content_type", ["audio/webm", "audio/ogg", "audio/wav"])
+def test_an_unreadable_upload_is_charged_by_size(content_type: str) -> None:
+    seconds = measure(b"junk" * 1_000, content_type)
+
+    assert seconds == 2
+
+
+@pytest.mark.asyncio
+async def test_decoding_stops_at_the_maximum_length() -> None:
+    audio = build_encoded_audio(container="webm", codec="libopus", sample_rate=48_000, seconds=3.0)
+    settings = make_settings().model_copy(update={"max_audio_seconds": 2})
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(
+        base_url="https://gradium.example", transport=httpx.MockTransport(handler)
+    )
+    transcriber = GradiumTranscriber(settings, client=client)
+    with pytest.raises(TranscriptionError, match="longer than 2 seconds"):
+        await transcriber.transcribe(audio, content_type="audio/webm")
+
+    assert calls == []

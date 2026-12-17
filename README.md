@@ -98,7 +98,7 @@ async def transcribe_audio(audio_path: str) -> str:
 
 Open question resolved: **Is the provider Gradio or Gradium?** It is Gradium. Remove `gradio_client` from the plan and build a `GradiumTranscriber` adapter using `httpx`.
 
-Current implementation note: the service uses `GRADIUM_TRANSCRIPTION_PATH` exactly as configured (default `/post/speech/asr`, so it can be pointed at a local OpenAI-compatible endpoint), sends the audio bytes as the raw request body, uses the `x-api-key` header, and converts WAV uploads to mono `pcm_16000` when possible for Gradium compatibility.
+Current implementation note: the service uses `GRADIUM_TRANSCRIPTION_PATH` exactly as configured (default `/post/speech/asr`, so it can be pointed at a local OpenAI-compatible endpoint), sends the audio bytes as the raw request body, uses the `x-api-key` header, and decodes every upload except raw PCM to mono `pcm_16000`. What is sent is what the audio quota charges (`measure_audio_seconds`).
 
 ### 3. Proper semantic chunking with Chonkie
 
@@ -271,8 +271,8 @@ SUPABASE_SECRET_KEY=... uv run --frozen delete-user --stack prod --allow-prod --
 In the chosen stack it deletes the user's vector index (`user-<hash>`: chunks,
 topic centres, PDF imports), every version and delete marker under
 `audio/<user_id>/` in the versioned audio bucket (recordings and their
-`record.json`), and their podcast rows in DynamoDB with each podcast's files in the
-podcasts bucket. `--delete-account` also deletes the Supabase account; one Supabase
+`record.json`), their podcast rows in DynamoDB with each podcast's files in the
+podcasts bucket, and their quota counters and tier in the usage table. `--delete-account` also deletes the Supabase account; one Supabase
 project serves both stacks, so run it last, after both stacks are clean. A re-run
 finds nothing and changes nothing; a failed store is reported, the others still
 run, and the exit code is 1. The Supabase account is the exception: when any store

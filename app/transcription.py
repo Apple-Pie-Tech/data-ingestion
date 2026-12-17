@@ -3,6 +3,7 @@ from __future__ import annotations
 from io import BytesIO
 import json
 import logging
+import math
 import mimetypes
 import wave
 from dataclasses import dataclass
@@ -20,6 +21,10 @@ Settings = _config.Settings
 
 class TranscriptionError(RuntimeError):
     pass
+
+
+class AudioTooLongError(TranscriptionError):
+    """The decoded recording is longer than the service accepts."""
 
 
 class _EmptyTranscriptError(TranscriptionError):
@@ -69,6 +74,7 @@ class _GradiumRequestConfig:
     model: str | None
     language: str
     timeout_seconds: float
+    max_audio_seconds: int
 
 
 @dataclass(frozen=True)
@@ -100,6 +106,7 @@ class GradiumTranscriber:
             model=settings.gradium_transcription_model,
             language=settings.gradium_language,
             timeout_seconds=float(settings.gradium_timeout_seconds),
+            max_audio_seconds=settings.max_audio_seconds,
         )
         self._client = client or httpx.AsyncClient(
             base_url=self._config.base_url,
@@ -122,6 +129,7 @@ class GradiumTranscriber:
             audio_bytes,
             filename=filename,
             content_type=content_type,
+            max_seconds=self._config.max_audio_seconds,
         )
         params: dict[str, str] = {"json_config": json.dumps({"language": self._config.language})}
         if self._config.model:
@@ -231,39 +239,67 @@ def _normalize_transcription_path(path: str) -> str:
     return path.strip() or "/post/speech/asr"
 
 
+# 16 kHz mono s16le.
+_PCM_BYTES_PER_SECOND = 32_000
+# 16 kbps, half the app's recording bitrate: what a file that cannot be measured
+# is assumed to be, so it is charged for more audio than it likely holds.
+_UNMEASURED_BYTES_PER_SECOND = 2_000
+
+
+def measure_audio_seconds(
+    audio_bytes: bytes,
+    *,
+    filename: str | None = None,
+    content_type: str | None = None,
+    max_seconds: int,
+) -> int:
+    """How much audio transcription will be sent for this upload, rounded up.
+
+    Decodes the file the way `transcribe` does and measures the result, because
+    anything the file says about its own length (header, timestamps) can lie.
+    Raises AudioTooLongError past `max_seconds`. A file that cannot be decoded
+    is charged by size; transcription rejects it without calling Gradium.
+    """
+    try:
+        prepared = _prepare_audio_request(
+            audio_bytes, filename=filename, content_type=content_type, max_seconds=max_seconds
+        )
+    except AudioTooLongError:
+        raise
+    except Exception:
+        # Whatever a malformed file raises here it raises again in `transcribe`,
+        # which reports it as the failed transcription it is.
+        return max(1, math.ceil(len(audio_bytes) / _UNMEASURED_BYTES_PER_SECOND))
+    return max(1, math.ceil(len(prepared.body) / _PCM_BYTES_PER_SECOND))
+
+
 def _prepare_audio_request(
     audio_bytes: bytes,
     *,
     filename: str | None,
     content_type: str | None,
+    max_seconds: int,
 ) -> _PreparedAudioRequest:
     resolved_content_type = _resolve_audio_content_type(
         filename=filename,
         content_type=content_type,
     )
-    if _is_gradium_native_content_type(resolved_content_type):
+    if _is_raw_pcm_content_type(resolved_content_type):
+        _check_length(len(audio_bytes), max_seconds)
         return _PreparedAudioRequest(
             body=audio_bytes,
             content_type=resolved_content_type,
             input_format=None,
         )
 
-    if not _is_wav_content_type(resolved_content_type):
-        # Gradium reads only WAV, PCM and Ogg. Browsers record WebM/Opus and phones
-        # M4A/AAC, so everything else is decoded to the PCM Gradium takes for WAV.
-        return _PreparedAudioRequest(
-            body=_decode_to_pcm_16000(audio_bytes),
-            content_type="audio/pcm",
-            input_format="pcm_16000",
-        )
-
-    converted_bytes = _convert_wav_to_pcm_16000(audio_bytes)
+    # Everything else is sent as the PCM it decodes to, so what Gradium gets is
+    # what was measured. That includes Ogg, which Gradium could read itself: one
+    # Ogg file can chain many recordings whose timestamps each start at zero.
+    converted_bytes = None
+    if _is_wav_content_type(resolved_content_type):
+        converted_bytes = _convert_wav_to_pcm_16000(audio_bytes, max_seconds=max_seconds)
     if converted_bytes is None:
-        return _PreparedAudioRequest(
-            body=audio_bytes,
-            content_type=resolved_content_type,
-            input_format=None,
-        )
+        converted_bytes = _decode_to_pcm_16000(audio_bytes, max_seconds=max_seconds)
 
     return _PreparedAudioRequest(
         body=converted_bytes,
@@ -272,15 +308,20 @@ def _prepare_audio_request(
     )
 
 
-_GRADIUM_NATIVE_CONTENT_TYPES = frozenset({"audio/pcm", "audio/ogg"})
+def _is_raw_pcm_content_type(content_type: str) -> bool:
+    return content_type.split(";", 1)[0].strip().lower() == "audio/pcm"
 
 
-def _is_gradium_native_content_type(content_type: str) -> bool:
-    return content_type.split(";", 1)[0].strip().lower() in _GRADIUM_NATIVE_CONTENT_TYPES
+def _check_length(pcm_bytes: int, max_seconds: int) -> None:
+    if pcm_bytes > max_seconds * _PCM_BYTES_PER_SECOND:
+        raise AudioTooLongError(f"the recording is longer than {max_seconds} seconds")
 
 
-def _decode_to_pcm_16000(audio_bytes: bytes) -> bytes:
-    """Decode any container and codec FFmpeg knows into 16 kHz mono s16le PCM."""
+def _decode_to_pcm_16000(audio_bytes: bytes, *, max_seconds: int) -> bytes:
+    """Decode any container and codec FFmpeg knows into 16 kHz mono s16le PCM.
+
+    Stops as soon as the result passes `max_seconds`.
+    """
     import av  # PyAV bundles FFmpeg; imported here to keep it off the Lambda init path.
 
     pcm = bytearray()
@@ -292,6 +333,7 @@ def _decode_to_pcm_16000(audio_bytes: bytes) -> bytes:
             for frame in container.decode(container.streams.audio[0]):
                 for resampled in resampler.resample(frame):
                     pcm += resampled.to_ndarray().tobytes()
+                _check_length(len(pcm), max_seconds)
             for resampled in resampler.resample(None):
                 pcm += resampled.to_ndarray().tobytes()
     except av.FFmpegError as exc:
@@ -313,7 +355,7 @@ def _is_wav_content_type(content_type: str) -> bool:
     }
 
 
-def _convert_wav_to_pcm_16000(audio_bytes: bytes) -> bytes | None:
+def _convert_wav_to_pcm_16000(audio_bytes: bytes, *, max_seconds: int) -> bytes | None:
     try:
         with wave.open(BytesIO(audio_bytes), "rb") as wav_file:
             channel_count = wav_file.getnchannels()
@@ -321,7 +363,7 @@ def _convert_wav_to_pcm_16000(audio_bytes: bytes) -> bytes | None:
             frame_rate = wav_file.getframerate()
             frame_count = wav_file.getnframes()
             raw_frames = wav_file.readframes(frame_count)
-    except wave.Error:
+    except (wave.Error, EOFError):
         return None
 
     samples = _decode_pcm_frames(
@@ -330,6 +372,9 @@ def _convert_wav_to_pcm_16000(audio_bytes: bytes) -> bytes | None:
         channel_count=channel_count,
     )
     mono_samples = _mix_to_mono(samples)
+    # Before resampling: a tiny declared sample rate would blow up the result.
+    if mono_samples.size > max_seconds * frame_rate:
+        raise AudioTooLongError(f"the recording is longer than {max_seconds} seconds")
     resampled_samples = _resample_audio(mono_samples, source_rate=frame_rate, target_rate=16_000)
     clipped_samples = np.clip(np.rint(resampled_samples), -32768, 32767).astype("<i2")
     return clipped_samples.tobytes()
