@@ -65,3 +65,30 @@ def test_any_other_answer_is_an_error_not_a_yes_or_no(status: int) -> None:
 def test_without_an_admin_key_there_is_no_directory(key: str | None) -> None:
     with pytest.raises(UserDirectoryError, match="SUPABASE_SECRET_KEY"):
         SupabaseUserDirectory(URL, key)
+
+
+def test_delete_removes_the_user_through_the_admin_api() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    assert directory(handler).delete(USER_ID) is True
+    assert seen[0].method == "DELETE"
+    assert seen[0].url == f"{URL}/auth/v1/admin/users/{USER_ID}"
+
+
+def test_deleting_a_user_that_is_already_gone_is_not_an_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"msg": "User not found"})
+
+    assert directory(handler).delete(USER_ID) is False
+
+
+def test_a_failed_delete_is_an_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"msg": "nope"})
+
+    with pytest.raises(UserDirectoryError, match="500"):
+        directory(handler).delete(USER_ID)
